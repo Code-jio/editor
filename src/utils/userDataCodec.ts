@@ -10,10 +10,45 @@ const ARRAY_INDEX = /^(0|[1-9]\d*)$/u
 
 export const MAX_USER_DATA_DEPTH = 256
 
+function quotePathProperty(property: string): string {
+  let escaped = ''
+  for (const character of property) {
+    switch (character) {
+      case '"':
+        escaped += '\\"'
+        break
+      case '\\':
+        escaped += '\\\\'
+        break
+      case '\b':
+        escaped += '\\b'
+        break
+      case '\f':
+        escaped += '\\f'
+        break
+      case '\n':
+        escaped += '\\n'
+        break
+      case '\r':
+        escaped += '\\r'
+        break
+      case '\t':
+        escaped += '\\t'
+        break
+      default:
+        escaped +=
+          character.charCodeAt(0) <= 0x1f
+            ? `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`
+            : character
+    }
+  }
+  return `"${escaped}"`
+}
+
 function propertyPath(path: string, property: string): string {
   return property !== '__proto__' && IDENTIFIER_PROPERTY.test(property)
     ? `${path}.${property}`
-    : `${path}[${JSON.stringify(property)}]`
+    : `${path}[${quotePathProperty(property)}]`
 }
 
 function addIssue(
@@ -48,7 +83,7 @@ function exceedsMaximumDepth(
 function validateArray(
   input: unknown[],
   path: string,
-  ancestors: Set<object>,
+  ancestors: WeakSet<object>,
   issues: UserDataValidationIssue[],
   depth: number,
 ): void {
@@ -128,7 +163,7 @@ function validateArray(
 function validateObject(
   input: Record<string, unknown>,
   path: string,
-  ancestors: Set<object>,
+  ancestors: WeakSet<object>,
   issues: UserDataValidationIssue[],
   depth: number,
 ): void {
@@ -204,7 +239,7 @@ function validateObject(
 function validateValue(
   input: unknown,
   path: string,
-  ancestors: Set<object>,
+  ancestors: WeakSet<object>,
   issues: UserDataValidationIssue[],
   depth: number,
 ): void {
@@ -301,7 +336,7 @@ function validate(input: unknown): UserDataValidationIssue[] {
     return issues
   }
 
-  const ancestors = new Set<object>([input])
+  const ancestors = new WeakSet<object>([input])
   validateObject(
     input as Record<string, unknown>,
     '$',
@@ -312,13 +347,95 @@ function validate(input: unknown): UserDataValidationIssue[] {
   return issues
 }
 
+function snapshotFailure(path: string): never {
+  throw new UserDataValidationError([
+    {
+      path,
+      code: 'UNSUPPORTED_TYPE',
+      severity: 'error',
+      message: 'userData changed after validation.',
+    },
+  ])
+}
+
+function createSafeSnapshot(input: unknown, path: string): JsonValue {
+  if (input === null) {
+    return null
+  }
+
+  switch (typeof input) {
+    case 'string':
+    case 'boolean':
+    case 'number':
+      return input
+    case 'object': {
+      if (Array.isArray(input)) {
+        const snapshot: JsonValue[] = []
+        for (let index = 0; index < input.length; index += 1) {
+          const itemPath = `${path}[${index}]`
+          const descriptor = Object.getOwnPropertyDescriptor(
+            input,
+            String(index),
+          )
+          if (
+            descriptor === undefined ||
+            !('value' in descriptor) ||
+            !descriptor.enumerable
+          ) {
+            return snapshotFailure(itemPath)
+          }
+          Object.defineProperty(snapshot, String(index), {
+            configurable: true,
+            enumerable: true,
+            value: createSafeSnapshot(descriptor.value, itemPath),
+            writable: true,
+          })
+        }
+        Object.defineProperty(snapshot, 'toJSON', {
+          configurable: false,
+          enumerable: false,
+          value: undefined,
+          writable: false,
+        })
+        return snapshot
+      }
+
+      const snapshot = Object.create(null) as JsonObject
+      for (const key of Object.getOwnPropertyNames(input)) {
+        const itemPath = propertyPath(path, key)
+        const descriptor = Object.getOwnPropertyDescriptor(input, key)
+        if (
+          descriptor === undefined ||
+          !('value' in descriptor) ||
+          !descriptor.enumerable
+        ) {
+          return snapshotFailure(itemPath)
+        }
+        Object.defineProperty(snapshot, key, {
+          configurable: true,
+          enumerable: true,
+          value: createSafeSnapshot(descriptor.value, itemPath),
+          writable: true,
+        })
+      }
+      return snapshot
+    }
+    default:
+      return snapshotFailure(path)
+  }
+}
+
 function normalize(input: unknown): JsonObject {
   const issues = validate(input)
   if (issues.some((issue) => issue.severity === 'error')) {
     throw new UserDataValidationError(issues)
   }
 
-  const serialized = JSON.stringify(input)
+  const safeSnapshot = createSafeSnapshot(input, '$')
+  const serialized = JSON.stringify(safeSnapshot)
+  if (serialized === undefined) {
+    return snapshotFailure('$')
+  }
   const normalized = JSON.parse(serialized) as unknown
   return normalized as JsonObject
 }
