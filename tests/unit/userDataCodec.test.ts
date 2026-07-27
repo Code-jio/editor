@@ -1,10 +1,25 @@
-import { JSDOM } from 'jsdom'
-import { Object3D } from 'three'
+import { createRequire } from 'node:module'
 import { describe, expect, it, vi } from 'vitest'
 
 import { UserDataValidationError } from '@/types/errors'
 import type { EditorWarning } from '@/types/editor'
 import { userDataCodec } from '@/utils/userDataCodec'
+
+interface JSDOMInstance {
+  readonly window: {
+    readonly document: {
+      querySelector(selector: string): object | null
+    }
+  }
+}
+
+const runtimeRequire = createRequire(import.meta.url)
+const { JSDOM } = runtimeRequire('jsdom') as {
+  readonly JSDOM: new (html?: string) => JSDOMInstance
+}
+const { Object3D } = runtimeRequire('three') as {
+  readonly Object3D: new () => object
+}
 
 describe('userDataCodec', () => {
   it('normalizes supported JSON data into an independent plain object', () => {
@@ -90,7 +105,9 @@ describe('userDataCodec', () => {
   })
 
   it('rejects sparse arrays at the missing index', () => {
-    const sparse = ['first', , 'third']
+    const sparse = new Array<string>(3)
+    sparse[0] = 'first'
+    sparse[2] = 'third'
 
     expect(() => userDataCodec.normalize({ sparse })).toThrowError(
       expect.objectContaining({
