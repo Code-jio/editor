@@ -1,0 +1,543 @@
+import { describe, expect, it, vi } from 'vitest'
+
+import {
+  createResourceBundle,
+  type ObjectUrlPort,
+  type ResourceFileReader,
+  type ResourceResolutionError,
+} from '@/services/import/ResourceBundle'
+import { ResourceBundleRegistry } from '@/services/import/ResourceBundleRegistry'
+import type {
+  BatchId,
+  ResourceBundleId,
+} from '@/types/editor'
+import {
+  getVirtualFilePath,
+  normalizeVirtualPath,
+  resolveVirtualPath,
+} from '@/utils/filePaths'
+
+const batchId = 'batch-1' as BatchId
+const bundleId = 'bundle-1' as ResourceBundleId
+
+function createFile(
+  name: string,
+  options: {
+    contents?: string
+    size?: number
+    virtualPath?: string
+  } = {},
+): File {
+  const file = new File([options.contents ?? name], name)
+
+  if (options.virtualPath !== undefined) {
+    Object.defineProperty(file, 'webkitRelativePath', {
+      configurable: true,
+      value: options.virtualPath,
+    })
+  }
+  if (options.size !== undefined) {
+    Object.defineProperty(file, 'size', {
+      configurable: true,
+      value: options.size,
+    })
+  }
+
+  return file
+}
+
+function createHarness(files: readonly File[]) {
+  let nextUrl = 0
+  const createObjectURL = vi.fn((_blob: Blob) => {
+    nextUrl += 1
+    return `blob:attempt/${nextUrl}`
+  })
+  const revokeObjectURL = vi.fn((_url: string) => undefined)
+  const objectUrls: ObjectUrlPort = {
+    createObjectURL,
+    revokeObjectURL,
+  }
+  const readAsArrayBuffer = vi.fn(async (file: File) => file.arrayBuffer())
+  const readAsText = vi.fn(async (file: File) => file.text())
+  const fileReader: ResourceFileReader = {
+    readAsArrayBuffer,
+    readAsText,
+  }
+  const bundle = createResourceBundle({
+    batchId,
+    bundleId,
+    files,
+    fileReader,
+    objectUrls,
+  })
+
+  return {
+    bundle,
+    createObjectURL,
+    fileReader,
+    objectUrls,
+    readAsArrayBuffer,
+    readAsText,
+    revokeObjectURL,
+  }
+}
+
+function captureResolutionError(
+  resolve: () => string,
+): ResourceResolutionError {
+  try {
+    resolve()
+  } catch (error) {
+    return error as ResourceResolutionError
+  }
+
+  throw new Error('Expected dependency resolution to fail')
+}
+
+describe('file paths', () => {
+  it('prefers webkitRelativePath and falls back to File.name', () => {
+    const nested = createFile('model.gltf', {
+      virtualPath: 'drop\\models\\model.gltf',
+    })
+    const flat = createFile('standalone.glb')
+
+    expect(getVirtualFilePath(nested)).toBe('drop/models/model.gltf')
+    expect(getVirtualFilePath(flat)).toBe('standalone.glb')
+  })
+
+  it('normalizes slashes, strips query and fragment, and safely decodes percent escapes', () => {
+    expect(
+      normalizeVirtualPath(
+        'drop\\textures\\checker%20image.png?version=1#preview',
+      ),
+    ).toBe('drop/textures/checker image.png')
+    expect(normalizeVirtualPath('drop/bad%2/path%20name.png')).toBe(
+      'drop/bad%2/path name.png',
+    )
+  })
+
+  it('resolves dot segments without escaping the virtual root', () => {
+    expect(
+      resolveVirtualPath(
+        'drop/models/scene/model.gltf',
+        '../textures/./map.png',
+      ),
+    ).toBe('drop/models/textures/map.png')
+    expect(
+      resolveVirtualPath('drop/model.gltf', '../../../../drop/safe.bin'),
+    ).toBe('drop/safe.bin')
+  })
+})
+
+describe('ResourceBundle dependency resolution', () => {
+  it('lists supported main files in stable input order', () => {
+    const files = [
+      createFile('texture.png'),
+      createFile('FIRST.GLB'),
+      createFile('scene.gltf'),
+      createFile('mesh.fbx'),
+      createFile('object.obj'),
+      createFile('notes.txt'),
+    ]
+    const { bundle } = createHarness(files)
+
+    expect(
+      bundle.listMainFiles().map((descriptor) => [
+        descriptor.displayName,
+        descriptor.extension,
+      ]),
+    ).toEqual([
+      ['FIRST.GLB', 'glb'],
+      ['scene.gltf', 'gltf'],
+      ['mesh.fbx', 'fbx'],
+      ['object.obj', 'obj'],
+    ])
+  })
+
+  it('reads the main file through the injected reader', async () => {
+    const main = createFile('model.gltf', {
+      contents: '{"asset":{"version":"2.0"}}',
+    })
+    const { bundle, readAsArrayBuffer, readAsText } = createHarness([main])
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+
+    await expect(attempt.readMainAsText()).resolves.toBe(
+      '{"asset":{"version":"2.0"}}',
+    )
+    await expect(attempt.readMainAsArrayBuffer()).resolves.toBeInstanceOf(
+      ArrayBuffer,
+    )
+    expect(readAsText).toHaveBeenCalledWith(main)
+    expect(readAsArrayBuffer).toHaveBeenCalledWith(main)
+  })
+
+  it('uses a case-sensitive relative path before basename fallbacks', () => {
+    const files = [
+      createFile('model.gltf', {
+        virtualPath: 'drop/models/model.gltf',
+      }),
+      createFile('map.png', {
+        contents: 'near',
+        virtualPath: 'drop/models/textures/map.png',
+      }),
+      createFile('map.png', {
+        contents: 'far',
+        virtualPath: 'drop/shared/map.png',
+      }),
+    ]
+    const { bundle, createObjectURL } = createHarness(files)
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+
+    expect(attempt.resolve('./textures/map.png')).toBe('blob:attempt/1')
+    expect(createObjectURL).toHaveBeenCalledWith(files[1])
+    expect(attempt.listResolutionWarnings()).toEqual([])
+  })
+
+  it('allows a unique case-insensitive relative match with a warning', () => {
+    const files = [
+      createFile('model.gltf', {
+        virtualPath: 'drop/models/model.gltf',
+      }),
+      createFile('Map.PNG', {
+        virtualPath: 'drop/models/Textures/Map.PNG',
+      }),
+    ]
+    const { bundle } = createHarness(files)
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+
+    expect(attempt.resolve('textures/map.png')).toBe('blob:attempt/1')
+    expect(attempt.listResolutionWarnings()).toEqual([
+      expect.objectContaining({
+        code: 'DEPENDENCY_CASE_MISMATCH',
+        resourcePath: 'drop/models/Textures/Map.PNG',
+      }),
+    ])
+  })
+
+  it('uses a unique case-sensitive basename fallback', () => {
+    const files = [
+      createFile('model.obj', {
+        virtualPath: 'drop/models/model.obj',
+      }),
+      createFile('material.mtl', {
+        virtualPath: 'drop/materials/material.mtl',
+      }),
+    ]
+    const { bundle, createObjectURL } = createHarness(files)
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+
+    expect(attempt.resolve('missing/location/material.mtl')).toBe(
+      'blob:attempt/1',
+    )
+    expect(createObjectURL).toHaveBeenCalledWith(files[1])
+    expect(attempt.listResolutionWarnings()).toEqual([])
+  })
+
+  it('uses a unique case-insensitive basename fallback with a warning', () => {
+    const files = [
+      createFile('model.obj', {
+        virtualPath: 'drop/models/model.obj',
+      }),
+      createFile('Material.MTL', {
+        virtualPath: 'drop/materials/Material.MTL',
+      }),
+    ]
+    const { bundle } = createHarness(files)
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+
+    expect(attempt.resolve('missing/material.mtl')).toBe('blob:attempt/1')
+    expect(attempt.listResolutionWarnings()).toEqual([
+      expect.objectContaining({
+        code: 'DEPENDENCY_CASE_MISMATCH',
+        resourcePath: 'drop/materials/Material.MTL',
+      }),
+    ])
+  })
+
+  it('blocks an ambiguous case-insensitive relative match', () => {
+    const files = [
+      createFile('model.gltf', {
+        virtualPath: 'drop/model.gltf',
+      }),
+      createFile('map.png', {
+        virtualPath: 'drop/Textures/map.png',
+      }),
+      createFile('MAP.PNG', {
+        virtualPath: 'drop/textures/MAP.PNG',
+      }),
+    ]
+    const { bundle } = createHarness(files)
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+    const error = captureResolutionError(() =>
+      attempt.resolve('textures/map.PNG'),
+    )
+
+    expect(error).toMatchObject({
+      code: 'AMBIGUOUS_DEPENDENCY',
+      severity: 'blocking',
+      resourcePath: 'textures/map.PNG',
+    })
+  })
+
+  it('blocks an ambiguous basename fallback', () => {
+    const files = [
+      createFile('model.gltf', {
+        virtualPath: 'drop/model.gltf',
+      }),
+      createFile('mesh.bin', {
+        virtualPath: 'drop/a/mesh.bin',
+      }),
+      createFile('mesh.bin', {
+        virtualPath: 'drop/b/mesh.bin',
+      }),
+    ]
+    const { bundle } = createHarness(files)
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+    const error = captureResolutionError(() =>
+      attempt.resolve('unknown/mesh.bin'),
+    )
+
+    expect(error).toMatchObject({
+      code: 'AMBIGUOUS_DEPENDENCY',
+      severity: 'blocking',
+      resourcePath: 'unknown/mesh.bin',
+    })
+  })
+
+  it('blocks a missing dependency', () => {
+    const { bundle } = createHarness([createFile('model.gltf')])
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+    const error = captureResolutionError(() =>
+      attempt.resolve('textures/missing.png'),
+    )
+
+    expect(error).toMatchObject({
+      code: 'MISSING_DEPENDENCY',
+      severity: 'blocking',
+      resourcePath: 'textures/missing.png',
+    })
+  })
+
+  it.each([
+    'http://example.test/map.png',
+    'HTTPS://example.test/map.png',
+    '//example.test/map.png',
+  ])('blocks remote dependency %s', (requestUrl) => {
+    const { bundle } = createHarness([createFile('model.gltf')])
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+    const error = captureResolutionError(() => attempt.resolve(requestUrl))
+
+    expect(error).toMatchObject({
+      code: 'REMOTE_DEPENDENCY_BLOCKED',
+      severity: 'blocking',
+      resourcePath: requestUrl,
+    })
+  })
+
+  it('passes a data URI through without creating a Blob URL', () => {
+    const { bundle, createObjectURL } = createHarness([
+      createFile('model.gltf'),
+    ])
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+    const dataUri = 'data:application/octet-stream;base64,AA=='
+
+    expect(attempt.resolve(dataUri)).toBe(dataUri)
+    expect(createObjectURL).not.toHaveBeenCalled()
+  })
+
+  it('accepts only blob URLs created by the current attempt', () => {
+    const files = [
+      createFile('model.gltf'),
+      createFile('mesh.bin'),
+    ]
+    const { bundle } = createHarness(files)
+    const firstAttempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+    const secondAttempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+    const ownedUrl = firstAttempt.resolve('mesh.bin')
+
+    expect(firstAttempt.resolve(ownedUrl)).toBe(ownedUrl)
+    expect(
+      captureResolutionError(() =>
+        secondAttempt.resolve(ownedUrl),
+      ),
+    ).toMatchObject({
+      code: 'REMOTE_DEPENDENCY_BLOCKED',
+      severity: 'blocking',
+      resourcePath: ownedUrl,
+    })
+    expect(
+      captureResolutionError(() =>
+        firstAttempt.resolve('blob:external/resource'),
+      ),
+    ).toMatchObject({
+      code: 'REMOTE_DEPENDENCY_BLOCKED',
+      severity: 'blocking',
+      resourcePath: 'blob:external/resource',
+    })
+  })
+
+  it('revokes every created URL exactly once when an attempt is disposed', () => {
+    const files = [
+      createFile('model.gltf'),
+      createFile('mesh.bin'),
+      createFile('map.png'),
+    ]
+    const { bundle, createObjectURL, revokeObjectURL } = createHarness(files)
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+
+    const meshUrl = attempt.resolve('mesh.bin')
+    const mapUrl = attempt.resolve('map.png')
+    expect(attempt.resolve('mesh.bin')).toBe(meshUrl)
+
+    attempt.dispose()
+    attempt.dispose()
+
+    expect(createObjectURL).toHaveBeenCalledTimes(2)
+    expect(revokeObjectURL).toHaveBeenCalledTimes(2)
+    expect(revokeObjectURL).toHaveBeenCalledWith(meshUrl)
+    expect(revokeObjectURL).toHaveBeenCalledWith(mapUrl)
+  })
+
+  it('disposes active attempts when the bundle is released', () => {
+    const files = [
+      createFile('model.gltf'),
+      createFile('mesh.bin'),
+    ]
+    const { bundle, revokeObjectURL } = createHarness(files)
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+    const ownedUrl = attempt.resolve('mesh.bin')
+
+    bundle.release()
+    bundle.release()
+
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURL).toHaveBeenCalledWith(ownedUrl)
+    expect(() => bundle.createAttempt(bundle.listMainFiles()[0]!)).toThrow(
+      /released/i,
+    )
+  })
+})
+
+describe('ResourceBundleRegistry', () => {
+  function createRegistry() {
+    let nextBundle = 0
+    let nextBatch = 0
+    const registry = new ResourceBundleRegistry({
+      batchIdFactory: () => {
+        nextBatch += 1
+        return `batch-${nextBatch}` as BatchId
+      },
+      bundleIdFactory: () => {
+        nextBundle += 1
+        return `bundle-${nextBundle}` as ResourceBundleId
+      },
+      fileReader: {
+        readAsArrayBuffer: (file) => file.arrayBuffer(),
+        readAsText: (file) => file.text(),
+      },
+      objectUrls: {
+        createObjectURL: vi.fn(() => 'blob:registry/1'),
+        revokeObjectURL: vi.fn(),
+      },
+    })
+
+    return { registry }
+  }
+
+  it('does not register a dependency-only or unsupported batch', () => {
+    const { registry } = createRegistry()
+    const result = registry.create([
+      createFile('mesh.bin'),
+      createFile('texture.png'),
+      createFile('readme.txt'),
+    ])
+
+    expect(result).toMatchObject({
+      ok: false,
+      error: {
+        code: 'NO_SUPPORTED_MAIN_FILE',
+        severity: 'blocking',
+      },
+    })
+    expect(registry.listBundleIds()).toEqual([])
+  })
+
+  it('warns at the inclusive 100 MB batch boundary without blocking import', () => {
+    const { registry } = createRegistry()
+    const result = registry.create([
+      createFile('model.glb', {
+        size: 100 * 1024 * 1024,
+      }),
+    ])
+
+    expect(result).toMatchObject({
+      ok: true,
+      warnings: [
+        expect.objectContaining({
+          code: 'LARGE_BATCH',
+        }),
+      ],
+    })
+    if (!result.ok) {
+      throw new Error('Expected a supported bundle')
+    }
+    expect(result.bundle.listMainFiles()).toHaveLength(1)
+  })
+
+  it('does not warn below the 100 MB batch boundary', () => {
+    const { registry } = createRegistry()
+    const result = registry.create([
+      createFile('model.glb', {
+        size: 100 * 1024 * 1024 - 1,
+      }),
+    ])
+
+    expect(result).toMatchObject({
+      ok: true,
+      warnings: [],
+    })
+  })
+
+  it('queries bundles by ID and releases only after the final retryable reference ends', () => {
+    const { registry } = createRegistry()
+    const result = registry.create([
+      createFile('first.glb'),
+      createFile('second.gltf'),
+    ])
+    if (!result.ok) {
+      throw new Error('Expected a supported bundle')
+    }
+    const { bundle } = result
+
+    expect(registry.get(bundle.bundleId)).toBe(bundle)
+    registry.retain(bundle.bundleId, 'queue-1')
+    registry.retain(bundle.bundleId, 'queue-2')
+    registry.releaseReference(bundle.bundleId, 'queue-1')
+    expect(registry.get(bundle.bundleId)).toBe(bundle)
+
+    registry.releaseReference(bundle.bundleId, 'queue-2', {
+      retryable: true,
+    })
+    expect(registry.get(bundle.bundleId)).toBe(bundle)
+
+    registry.retain(bundle.bundleId, 'queue-2')
+    registry.releaseReference(bundle.bundleId, 'queue-2')
+    expect(registry.get(bundle.bundleId)).toBeUndefined()
+  })
+
+  it('makes retain and release transitions idempotent', () => {
+    const { registry } = createRegistry()
+    const result = registry.create([createFile('model.glb')])
+    if (!result.ok) {
+      throw new Error('Expected a supported bundle')
+    }
+    const { bundle } = result
+
+    registry.retain(bundle.bundleId, 'queue-1')
+    registry.retain(bundle.bundleId, 'queue-1')
+    registry.releaseReference(bundle.bundleId, 'queue-1')
+    registry.releaseReference(bundle.bundleId, 'queue-1')
+
+    expect(registry.get(bundle.bundleId)).toBeUndefined()
+  })
+})
