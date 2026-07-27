@@ -68,6 +68,54 @@ function createNestedObject(depth: number): Record<string, unknown> {
   return root
 }
 
+type StatefulProxyMutation = 'dangerous-key' | 'non-finite' | 'self-cycle'
+
+function createStatefulProxy(mutation: StatefulProxyMutation): {
+  input: Record<string, unknown>
+  ownKeysCalls: () => number
+} {
+  const target = { safe: 1 }
+  let ownKeysCallCount = 0
+
+  const input = new Proxy<Record<string, unknown>>(target, {
+    ownKeys() {
+      ownKeysCallCount += 1
+      return mutation === 'dangerous-key' && ownKeysCallCount >= 3
+        ? ['safe', '__proto__']
+        : ['safe']
+    },
+    getOwnPropertyDescriptor(_target, property) {
+      if (property === '__proto__') {
+        return {
+          configurable: true,
+          enumerable: true,
+          value: { polluted: true },
+          writable: true,
+        }
+      }
+
+      let value: unknown = 1
+      if (ownKeysCallCount >= 3 && mutation === 'non-finite') {
+        value = Number.NaN
+      }
+      if (ownKeysCallCount >= 3 && mutation === 'self-cycle') {
+        value = input
+      }
+      return {
+        configurable: true,
+        enumerable: true,
+        value,
+        writable: true,
+      }
+    },
+  })
+
+  return {
+    input,
+    ownKeysCalls: () => ownKeysCallCount,
+  }
+}
+
 describe('userDataCodec', () => {
   it('normalizes supported JSON data into an independent plain object', () => {
     const input = {
@@ -510,6 +558,76 @@ describe('userDataCodec', () => {
 
     expect(normalized).toEqual(input)
     expect(left).not.toBe(right)
+  })
+
+  it.each([
+    'dangerous-key',
+    'non-finite',
+    'self-cycle',
+  ] as const)(
+    'uses one stable capture when a Proxy later injects %s',
+    (mutation) => {
+      const stateful = createStatefulProxy(mutation)
+      let normalized: JsonObject | undefined
+      let caught: unknown
+
+      try {
+        normalized = userDataCodec.normalize(stateful.input)
+      } catch (error) {
+        caught = error
+      }
+
+      expect(caught).toBeUndefined()
+      expect(normalized).toEqual({ safe: 1 })
+      expect(
+        Object.prototype.hasOwnProperty.call(normalized, '__proto__'),
+      ).toBe(false)
+      expect(stateful.ownKeysCalls()).toBe(1)
+    },
+  )
+
+  it.each([
+    'getPrototypeOf',
+    'ownKeys',
+    'getOwnPropertyDescriptor',
+  ] as const)('converts a throwing Proxy %s trap into a domain issue', (trap) => {
+    const rawError = new Error(`${trap} trap failed`)
+    const handler: ProxyHandler<Record<string, unknown>> = {}
+
+    if (trap === 'getPrototypeOf') {
+      handler.getPrototypeOf = () => {
+        throw rawError
+      }
+    } else if (trap === 'ownKeys') {
+      handler.ownKeys = () => {
+        throw rawError
+      }
+    } else {
+      handler.getOwnPropertyDescriptor = () => {
+        throw rawError
+      }
+    }
+
+    const input = new Proxy<Record<string, unknown>>({ safe: 1 }, handler)
+    let issues: UserDataValidationIssue[] | undefined
+    let caught: unknown
+
+    try {
+      issues = userDataCodec.validate(input)
+    } catch (error) {
+      caught = error
+    }
+
+    expect(caught).toBeUndefined()
+    expect(issues).toEqual([
+      expect.objectContaining({
+        code: 'UNSUPPORTED_TYPE',
+        severity: 'error',
+      }),
+    ])
+    expect(() => userDataCodec.normalize(input)).toThrow(
+      UserDataValidationError,
+    )
   })
 
   it('canonicalizes negative zero through a JSON round trip', () => {
