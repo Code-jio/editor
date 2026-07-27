@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "generator": "tests/fixtures/generate-fixtures.mjs",
+  "license": "Repository-authored test data distributed under the repository license.",
+  "fixtures": [
+    {
+      "path": "generated/triangle.glb",
+      "sha256": null,
+      "size": null,
+      "semantic": "Valid binary glTF 2.0 containing one textured triangle."
+    },
+    {
+      "path": "generated/gltf/model.gltf",
+      "sha256": null,
+      "size": null,
+      "semantic": "Valid JSON glTF 2.0 scene with external mesh and texture dependencies."
+    },
+    {
+      "path": "generated/gltf/mesh.bin",
+      "sha256": null,
+      "size": null,
+      "semantic": "Little-endian triangle positions and indices for the JSON glTF fixture."
+    },
+    {
+      "path": "generated/gltf/textures/checker.png",
+      "sha256": null,
+      "size": null,
+      "semantic": "Fixed 2 by 2 RGBA checker texture used by the JSON glTF fixture."
+    },
+    {
+      "path": "generated/fbx/model.fbx",
+      "sha256": null,
+      "size": null,
+      "semantic": "ASCII FBX 7.4 scene with geometry, model, material, texture, video, and connections."
+    },
+    {
+      "path": "generated/fbx/textures/checker.png",
+      "sha256": null,
+      "size": null,
+      "semantic": "Fixed 2 by 2 RGBA checker texture referenced by the FBX fixture."
+    },
+    {
+      "path": "generated/obj/model.obj",
+      "sha256": null,
+      "size": null,
+      "semantic": "Wavefront OBJ textured triangle with an external material library."
+    },
+    {
+      "path": "generated/obj/materials/model.mtl",
+      "sha256": null,
+      "size": null,
+      "semantic": "Wavefront material referencing the shared checker texture by relative path."
+    },
+    {
+      "path": "generated/obj/textures/checker.png",
+      "sha256": null,
+      "size": null,
+      "semantic": "Fixed 2 by 2 RGBA checker texture referenced by the OBJ material."
+    },
+    {
+      "path": "generated/broken.glb",
+      "sha256": null,
+      "size": null,
+      "semantic": "Intentionally truncated GLB header for invalid-file handling tests."
+    },
+    {
+      "path": "generated/missing-dependency/model.gltf",
+      "sha256": null,
+      "size": null,
+      "semantic": "JSON glTF referencing a relative buffer that intentionally does not exist."
+    },
+    {
+      "path": "generated/ambiguous-dependency/model.gltf",
+      "sha256": null,
+      "size": null,
+      "semantic": "JSON glTF referencing mesh.bin without an exact match while two basename candidates exist."
+    },
+    {
+      "path": "generated/ambiguous-dependency/a/mesh.bin",
+      "sha256": null,
+      "size": null,
+      "semantic": "First conflicting basename candidate for ambiguous dependency resolution."
+    },
+    {
+      "path": "generated/ambiguous-dependency/b/mesh.bin",
+      "sha256": null,
+      "size": null,
+      "semantic": "Second conflicting basename candidate for ambiguous dependency resolution."
+    }
+  ]
+}
