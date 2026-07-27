@@ -1,235 +1,298 @@
-import { UserDataValidationError } from '@/types/errors'
-import type { EditorWarning } from '@/types/editor'
+import {
+  UserDataValidationError,
+  type UserDataValidationCode,
+  type UserDataValidationIssue,
+} from '@/types/errors'
 import type { JsonObject, JsonValue } from '@/types/json'
 
-export interface UserDataCodecOptions {
-  readonly warn?: (warning: EditorWarning) => void
-}
-
 const IDENTIFIER_PROPERTY = /^[A-Za-z_$][A-Za-z0-9_$]*$/u
+const ARRAY_INDEX = /^(0|[1-9]\d*)$/u
 
 function propertyPath(path: string, property: string): string {
-  return IDENTIFIER_PROPERTY.test(property)
+  return property !== '__proto__' && IDENTIFIER_PROPERTY.test(property)
     ? `${path}.${property}`
     : `${path}[${JSON.stringify(property)}]`
 }
 
-function invalid(
+function addIssue(
+  issues: UserDataValidationIssue[],
   path: string,
-  reason: ConstructorParameters<typeof UserDataValidationError>[1],
-  detail: string,
-): never {
-  throw new UserDataValidationError(path, reason, detail)
+  code: UserDataValidationCode,
+  severity: UserDataValidationIssue['severity'],
+  message: string,
+): void {
+  issues.push({ path, code, severity, message })
 }
 
-function normalizeArray(
+function validateArray(
   input: unknown[],
   path: string,
   ancestors: Set<object>,
-  options: UserDataCodecOptions,
-): JsonValue[] {
-  if (Object.getPrototypeOf(input) !== Array.prototype) {
-    invalid(path, 'NON_PLAIN_ARRAY', 'arrays must use Array.prototype')
+  issues: UserDataValidationIssue[],
+): void {
+  const prototype = Object.getPrototypeOf(input) as
+    | { constructor?: { name?: string } }
+    | null
+  if (
+    prototype !== Array.prototype &&
+    prototype?.constructor?.name !== 'Array'
+  ) {
+    addIssue(
+      issues,
+      path,
+      'NON_PLAIN_OBJECT',
+      'error',
+      'Array subclasses are not supported.',
+    )
+    return
   }
 
-  const symbolKey = Object.getOwnPropertySymbols(input)[0]
-  if (symbolKey !== undefined) {
-    invalid(
+  for (const symbolKey of Object.getOwnPropertySymbols(input)) {
+    addIssue(
+      issues,
       `${path}[${String(symbolKey)}]`,
-      'SYMBOL_KEY',
-      'symbol keys are not JSON properties',
+      'UNSUPPORTED_TYPE',
+      'error',
+      'Symbol keys are not valid JSON properties.',
     )
   }
 
-  for (const key of Object.keys(input)) {
-    if (!/^(0|[1-9]\d*)$/u.test(key) || Number(key) >= input.length) {
-      invalid(
+  for (const key of Object.getOwnPropertyNames(input)) {
+    if (key === 'length') {
+      continue
+    }
+    if (!ARRAY_INDEX.test(key) || Number(key) >= input.length) {
+      addIssue(
+        issues,
         propertyPath(path, key),
-        'NON_PLAIN_ARRAY',
-        'arrays cannot contain named properties',
+        'UNSUPPORTED_TYPE',
+        'error',
+        'Named array properties are not valid JSON.',
       )
     }
   }
 
-  const normalized: JsonValue[] = []
   for (let index = 0; index < input.length; index += 1) {
     const itemPath = `${path}[${index}]`
     if (!Object.prototype.hasOwnProperty.call(input, index)) {
-      invalid(itemPath, 'SPARSE_ARRAY', 'sparse arrays are not valid JSON')
+      addIssue(
+        issues,
+        itemPath,
+        'SPARSE_ARRAY',
+        'error',
+        'Sparse arrays are not valid JSON.',
+      )
+      continue
     }
 
     const descriptor = Object.getOwnPropertyDescriptor(input, String(index))
-    if (descriptor === undefined || !('value' in descriptor)) {
-      invalid(itemPath, 'ACCESSOR_PROPERTY', 'accessor properties are not allowed')
-    }
-    if (!descriptor.enumerable) {
-      invalid(
+    if (
+      descriptor === undefined ||
+      !('value' in descriptor) ||
+      !descriptor.enumerable
+    ) {
+      addIssue(
+        issues,
         itemPath,
-        'NON_ENUMERABLE_PROPERTY',
-        'non-enumerable properties are not valid JSON',
+        'UNSUPPORTED_TYPE',
+        'error',
+        'Array entries must be enumerable data properties.',
       )
+      continue
     }
 
-    normalized.push(
-      normalizeValue(descriptor.value, itemPath, ancestors, options),
-    )
+    validateValue(descriptor.value, itemPath, ancestors, issues)
   }
-
-  return normalized
 }
 
-function normalizeObject(
+function validateObject(
   input: Record<string, unknown>,
   path: string,
   ancestors: Set<object>,
-  options: UserDataCodecOptions,
-): JsonObject {
-  if (Object.getPrototypeOf(input) !== Object.prototype) {
-    invalid(path, 'NON_PLAIN_OBJECT', 'expected a plain object')
+  issues: UserDataValidationIssue[],
+): void {
+  const prototype = Object.getPrototypeOf(input)
+  if (prototype !== Object.prototype && prototype !== null) {
+    addIssue(
+      issues,
+      path,
+      'NON_PLAIN_OBJECT',
+      'error',
+      'Expected an object with Object.prototype or a null prototype.',
+    )
+    return
   }
 
-  const symbolKey = Object.getOwnPropertySymbols(input)[0]
-  if (symbolKey !== undefined) {
-    invalid(
+  for (const symbolKey of Object.getOwnPropertySymbols(input)) {
+    addIssue(
+      issues,
       `${path}[${String(symbolKey)}]`,
-      'SYMBOL_KEY',
-      'symbol keys are not JSON properties',
+      'UNSUPPORTED_TYPE',
+      'error',
+      'Symbol keys are not valid JSON properties.',
     )
   }
 
-  if (Object.prototype.hasOwnProperty.call(input, '__proto__')) {
-    invalid(
-      `${path}["__proto__"]`,
-      'OWN_PROTO_PROPERTY',
-      'own __proto__ properties are not allowed',
-    )
-  }
-
-  const normalized: JsonObject = {}
   for (const key of Object.getOwnPropertyNames(input)) {
     const itemPath = propertyPath(path, key)
     const descriptor = Object.getOwnPropertyDescriptor(input, key)
 
-    if (descriptor === undefined || !('value' in descriptor)) {
-      invalid(itemPath, 'ACCESSOR_PROPERTY', 'accessor properties are not allowed')
-    }
-    if (!descriptor.enumerable) {
-      invalid(
+    if (key === '__proto__') {
+      addIssue(
+        issues,
         itemPath,
-        'NON_ENUMERABLE_PROPERTY',
-        'non-enumerable properties are not valid JSON',
+        'DANGEROUS_KEY',
+        'error',
+        'Own __proto__ properties are not allowed.',
       )
     }
 
     if (key === 'gltfExtensions') {
-      options.warn?.({
-        code: 'GLTF_EXTENSIONS_PRESERVED',
-        message:
-          'gltfExtensions is loader-owned metadata and has been preserved unchanged.',
-        path: itemPath,
-      })
+      addIssue(
+        issues,
+        itemPath,
+        'GLTF_EXTENSIONS_PRESENT',
+        'warning',
+        'gltfExtensions is preserved as metadata, not exported as an extension.',
+      )
     }
 
-    normalized[key] = normalizeValue(
-      descriptor.value,
-      itemPath,
-      ancestors,
-      options,
-    )
-  }
+    if (
+      descriptor === undefined ||
+      !('value' in descriptor) ||
+      !descriptor.enumerable
+    ) {
+      addIssue(
+        issues,
+        itemPath,
+        'UNSUPPORTED_TYPE',
+        'error',
+        'Object entries must be enumerable data properties.',
+      )
+      continue
+    }
 
-  return normalized
+    validateValue(descriptor.value, itemPath, ancestors, issues)
+  }
 }
 
-function normalizeValue(
+function validateValue(
   input: unknown,
   path: string,
   ancestors: Set<object>,
-  options: UserDataCodecOptions,
-): JsonValue {
+  issues: UserDataValidationIssue[],
+): void {
   if (input === null) {
-    return null
+    return
   }
 
   switch (typeof input) {
     case 'string':
     case 'boolean':
-      return input
+      return
     case 'number':
       if (!Number.isFinite(input)) {
-        invalid(path, 'NON_FINITE_NUMBER', 'numbers must be finite')
+        addIssue(
+          issues,
+          path,
+          'NON_FINITE_NUMBER',
+          'error',
+          'Numbers must be finite.',
+        )
       }
-      return input
+      return
     case 'bigint':
     case 'function':
     case 'symbol':
     case 'undefined':
-      return invalid(
+      addIssue(
+        issues,
         path,
-        'UNSUPPORTED_VALUE',
-        `${typeof input} values are not valid JSON`,
+        'UNSUPPORTED_TYPE',
+        'error',
+        `${typeof input} values are not valid JSON.`,
       )
+      return
     case 'object': {
       if (ancestors.has(input)) {
-        invalid(path, 'CYCLIC_REFERENCE', 'cyclic references are not valid JSON')
+        addIssue(
+          issues,
+          path,
+          'CIRCULAR_REFERENCE',
+          'error',
+          'Circular references are not valid JSON.',
+        )
+        return
       }
 
       ancestors.add(input)
       try {
         if (Array.isArray(input)) {
-          return normalizeArray(input, path, ancestors, options)
+          validateArray(input, path, ancestors, issues)
+        } else {
+          validateObject(
+            input as Record<string, unknown>,
+            path,
+            ancestors,
+            issues,
+          )
         }
-        return normalizeObject(
-          input as Record<string, unknown>,
-          path,
-          ancestors,
-          options,
-        )
       } finally {
         ancestors.delete(input)
       }
     }
   }
-
-  return invalid(path, 'UNSUPPORTED_VALUE', 'unsupported runtime value')
 }
 
-function normalize<T extends JsonObject>(
-  input: T,
-  options?: UserDataCodecOptions,
-): T
-function normalize(input: unknown, options?: UserDataCodecOptions): JsonObject
-function normalize(
-  input: unknown,
-  options: UserDataCodecOptions = {},
-): JsonObject {
-  if (
-    input === null ||
-    typeof input !== 'object' ||
-    Array.isArray(input) ||
-    Object.getPrototypeOf(input) !== Object.prototype
-  ) {
-    invalid('$', 'NON_PLAIN_OBJECT', 'userData root must be a plain object')
+function validate(input: unknown): UserDataValidationIssue[] {
+  const issues: UserDataValidationIssue[] = []
+
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    addIssue(
+      issues,
+      '$',
+      'ROOT_NOT_OBJECT',
+      'error',
+      'userData root must be a plain object.',
+    )
+    return issues
   }
 
-  return normalizeObject(
+  const prototype = Object.getPrototypeOf(input)
+  if (prototype !== Object.prototype && prototype !== null) {
+    addIssue(
+      issues,
+      '$',
+      'NON_PLAIN_OBJECT',
+      'error',
+      'userData root must use Object.prototype or a null prototype.',
+    )
+    return issues
+  }
+
+  const ancestors = new Set<object>([input])
+  validateObject(
     input as Record<string, unknown>,
     '$',
-    new Set<object>(),
-    options,
+    ancestors,
+    issues,
   )
+  return issues
 }
 
-function clone<T extends JsonObject>(
-  input: T,
-  options?: UserDataCodecOptions,
-): T
-function clone(input: unknown, options?: UserDataCodecOptions): JsonObject
-function clone(
-  input: unknown,
-  options: UserDataCodecOptions = {},
-): JsonObject {
-  return normalize(input, options)
+function normalize(input: unknown): JsonObject {
+  const issues = validate(input)
+  if (issues.some((issue) => issue.severity === 'error')) {
+    throw new UserDataValidationError(issues)
+  }
+
+  const serialized = JSON.stringify(input)
+  const normalized = JSON.parse(serialized) as unknown
+  return normalized as JsonObject
+}
+
+function clone(input: unknown): JsonObject {
+  return normalize(input)
 }
 
 function equalValues(left: JsonValue, right: JsonValue): boolean {
@@ -239,7 +302,7 @@ function equalValues(left: JsonValue, right: JsonValue): boolean {
     typeof left !== 'object' ||
     typeof right !== 'object'
   ) {
-    return Object.is(left, right)
+    return left === right
   }
 
   const leftIsArray = Array.isArray(left)
@@ -269,14 +332,20 @@ function equalValues(left: JsonValue, right: JsonValue): boolean {
   )
 }
 
-function equals(left: unknown, right: unknown): boolean {
+function equals(left: JsonObject, right: JsonObject): boolean {
   return equalValues(normalize(left), normalize(right))
 }
 
-export const userDataCodec = Object.freeze({
+export interface UserDataCodec {
+  validate(input: unknown): UserDataValidationIssue[]
+  normalize(input: unknown): JsonObject
+  clone(input: unknown): JsonObject
+  equals(left: JsonObject, right: JsonObject): boolean
+}
+
+export const userDataCodec: UserDataCodec = Object.freeze({
   clone,
   equals,
   normalize,
+  validate,
 })
-
-export type UserDataCodec = typeof userDataCodec

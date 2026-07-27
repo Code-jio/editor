@@ -69,6 +69,7 @@ typescript 5.9.3
 vue-tsc 3.3.8
 @vue/tsconfig 0.9.1
 @types/node 24.13.3
+@types/three 0.185.1
 eslint 10.8.0
 @eslint/js 10.0.1
 eslint-plugin-vue 10.10.0
@@ -81,8 +82,6 @@ vitest 4.1.10
 jsdom 30.0.0
 @playwright/test 1.62.0
 ```
-
-Three.js ships its own TypeScript declarations. Do not install `@types/three`.
 
 ## Verification commands
 
