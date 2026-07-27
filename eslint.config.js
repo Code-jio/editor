@@ -9,6 +9,8 @@ export default tseslint.config(
       'coverage/**',
       'dist/**',
       'node_modules/**',
+      '.pnpm-store/**',
+      '.worktrees/**',
       'playwright-report/**',
       'test-results/**',
       'tests/fixtures/generated/**',
