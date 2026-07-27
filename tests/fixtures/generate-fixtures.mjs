@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -389,8 +389,12 @@ function padToFourBytes(buffer, fill) {
     : Buffer.concat([buffer, Buffer.alloc(paddingLength, fill)])
 }
 
+function useFbxTabIndentation(value) {
+  return value.replace(/^(?: {4})+/gm, (indentation) => '\t'.repeat(indentation.length / 4))
+}
+
 function createFbx() {
-  return textBytes(`; FBX 7.4.0 project file
+  return textBytes(useFbxTabIndentation(`; FBX 7.4.0 project file
 ; Repository-authored deterministic test fixture
 FBXHeaderExtension:  {
     FBXHeaderVersion: 1003
@@ -541,7 +545,7 @@ Connections:  {
     C: "OP",4000,3000,"DiffuseColor"
     C: "OO",5000,4000
 }
-`)
+`))
 }
 
 function createObj() {
@@ -602,7 +606,8 @@ function createManifest(artifacts) {
   return {
     schemaVersion: 1,
     generator: 'tests/fixtures/generate-fixtures.mjs',
-    license: 'Repository-authored test data distributed under the repository license.',
+    provenance:
+      "Repository-authored with no third-party assets; intended for this project's internal test use.",
     fixtures: fixtureDefinitions.map((fixture) => {
       const contents = artifacts.get(fixture.path)
       if (contents === undefined) {
@@ -631,6 +636,67 @@ async function writeGeneratedTree(root) {
   await writeFile(path.join(root, 'manifest.json'), textBytes(jsonText(createManifest(artifacts))))
 }
 
+function comparePathNames(left, right) {
+  return left < right ? -1 : left > right ? 1 : 0
+}
+
+async function listRelativeFiles(root, relativeDirectory = '') {
+  const directory = path.join(root, relativeDirectory)
+  let entries
+
+  try {
+    entries = await readdir(directory, { withFileTypes: true })
+  } catch (error) {
+    if (error?.code === 'ENOENT' && relativeDirectory === '') {
+      return []
+    }
+    throw error
+  }
+
+  entries.sort((left, right) => comparePathNames(left.name, right.name))
+
+  const files = []
+  for (const entry of entries) {
+    const relativePath = relativeDirectory
+      ? `${relativeDirectory}/${entry.name}`
+      : entry.name
+
+    if (entry.isDirectory()) {
+      files.push(...(await listRelativeFiles(root, relativePath)))
+    } else {
+      files.push(relativePath)
+    }
+  }
+
+  return files
+}
+
+async function listGeneratedPaths(root) {
+  const relativePaths = await listRelativeFiles(path.join(root, 'generated'))
+  return relativePaths.map((relativePath) => `generated/${relativePath}`)
+}
+
+async function compareFileContents(expectedRoot, actualRoot, relativePath, mismatches) {
+  const expected = await readFile(path.join(expectedRoot, relativePath))
+  let actual
+
+  try {
+    actual = await readFile(path.join(actualRoot, relativePath))
+  } catch (error) {
+    if (error?.code !== 'ENOENT') {
+      throw error
+    }
+    mismatches.push(`${relativePath}: missing`)
+    return
+  }
+
+  if (!actual.equals(expected)) {
+    const actualHash = createHash('sha256').update(actual).digest('hex')
+    const expectedHash = createHash('sha256').update(expected).digest('hex')
+    mismatches.push(`${relativePath}: expected ${expectedHash}, received ${actualHash}`)
+  }
+}
+
 async function compareGeneratedTree(actualRoot) {
   const temporaryRoot = await mkdtemp(path.join(tmpdir(), 'model-editor-fixtures-'))
   const resolvedTemporaryRoot = path.resolve(temporaryRoot)
@@ -644,28 +710,41 @@ async function compareGeneratedTree(actualRoot) {
   try {
     await writeGeneratedTree(temporaryRoot)
 
-    for (const relativePath of ['manifest.json', ...fixtureDefinitions.map(({ path }) => path)]) {
-      const expectedPath = path.join(temporaryRoot, relativePath)
-      const actualPath = path.join(actualRoot, relativePath)
-      const expected = await readFile(expectedPath)
-      let actual
+    const registeredPaths = fixtureDefinitions
+      .map((fixture) => fixture.path)
+      .sort(comparePathNames)
+    const expectedPaths = await listGeneratedPaths(temporaryRoot)
+    const actualPaths = await listGeneratedPaths(actualRoot)
+    const registeredSet = new Set(registeredPaths)
+    const expectedSet = new Set(expectedPaths)
+    const actualSet = new Set(actualPaths)
 
-      try {
-        actual = await readFile(actualPath)
-      } catch (error) {
-        if (error?.code !== 'ENOENT') {
-          throw error
-        }
-        mismatches.push(`${relativePath}: missing`)
-        continue
-      }
+    if (registeredSet.size !== registeredPaths.length) {
+      mismatches.push('fixture manifest definitions contain duplicate paths')
+    }
 
-      if (!actual.equals(expected)) {
-        const actualHash = createHash('sha256').update(actual).digest('hex')
-        const expectedHash = createHash('sha256').update(expected).digest('hex')
-        mismatches.push(`${relativePath}: expected ${expectedHash}, received ${actualHash}`)
+    for (const relativePath of registeredPaths) {
+      if (!expectedSet.has(relativePath)) {
+        mismatches.push(`${relativePath}: registered but not generated`)
       }
     }
+    for (const relativePath of expectedPaths) {
+      if (!registeredSet.has(relativePath)) {
+        mismatches.push(`${relativePath}: generated but not registered`)
+      }
+      if (!actualSet.has(relativePath)) {
+        mismatches.push(`${relativePath}: missing`)
+      } else {
+        await compareFileContents(temporaryRoot, actualRoot, relativePath, mismatches)
+      }
+    }
+    for (const relativePath of actualPaths) {
+      if (!expectedSet.has(relativePath)) {
+        mismatches.push(`${relativePath}: unexpected`)
+      }
+    }
+
+    await compareFileContents(temporaryRoot, actualRoot, 'manifest.json', mismatches)
   } finally {
     await rm(resolvedTemporaryRoot, { recursive: true, force: true })
   }
@@ -697,19 +776,68 @@ async function checkFixtures() {
   )
 }
 
+async function clearWorkspaceGeneratedDirectory() {
+  const resolvedFixtureRoot = path.resolve(fixtureRoot)
+  const resolvedGeneratedRoot = path.resolve(fixtureRoot, 'generated')
+  const expectedGeneratedRoot = path.join(resolvedFixtureRoot, 'generated')
+
+  if (
+    resolvedGeneratedRoot !== expectedGeneratedRoot ||
+    !resolvedGeneratedRoot.startsWith(`${resolvedFixtureRoot}${path.sep}`)
+  ) {
+    throw new Error(
+      `Refusing to clear path outside the fixture root: ${resolvedGeneratedRoot}`,
+    )
+  }
+
+  await rm(resolvedGeneratedRoot, { recursive: true, force: true })
+}
+
 async function generateFixtures() {
+  await clearWorkspaceGeneratedDirectory()
   await writeGeneratedTree(fixtureRoot)
   console.log(
     `Generated ${fixtureDefinitions.length} deterministic fixture files and manifest.json.`,
   )
 }
 
+async function selfTestStaleFileDetection() {
+  const temporaryRoot = await mkdtemp(path.join(tmpdir(), 'model-editor-fixtures-self-test-'))
+  const resolvedTemporaryRoot = path.resolve(temporaryRoot)
+  const resolvedSystemTemp = `${path.resolve(tmpdir())}${path.sep}`
+  const stalePath = 'generated/stale.bin'
+
+  if (!resolvedTemporaryRoot.startsWith(resolvedSystemTemp)) {
+    throw new Error(`Refusing to use self-test path outside system temp: ${temporaryRoot}`)
+  }
+
+  try {
+    await writeGeneratedTree(temporaryRoot)
+    await writeFile(path.join(temporaryRoot, stalePath), Buffer.from('stale fixture\n', 'utf8'))
+
+    const mismatches = await compareGeneratedTree(temporaryRoot)
+    if (!mismatches.includes(`${stalePath}: unexpected`)) {
+      throw new Error(
+        `Fixture checker did not report the injected stale file. Mismatches: ${mismatches.join(', ')}`,
+      )
+    }
+  } finally {
+    await rm(resolvedTemporaryRoot, { recursive: true, force: true })
+  }
+
+  console.log(`Fixture self-test passed: ${stalePath} was rejected as unexpected.`)
+}
+
 const args = process.argv.slice(2)
 
 if (args.length === 1 && args[0] === '--check') {
   await checkFixtures()
+} else if (args.length === 1 && args[0] === '--self-test') {
+  await selfTestStaleFileDetection()
 } else if (args.length === 0) {
   await generateFixtures()
 } else {
-  fail(`Usage: node ${path.relative(process.cwd(), fileURLToPath(import.meta.url))} [--check]`)
+  fail(
+    `Usage: node ${path.relative(process.cwd(), fileURLToPath(import.meta.url))} [--check|--self-test]`,
+  )
 }
