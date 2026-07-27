@@ -217,6 +217,7 @@ describe('EditorEngine scene ownership and indexes', () => {
     ])
 
     unsubscribe()
+    unsubscribe()
     engine.dispose()
   })
 
@@ -310,6 +311,8 @@ describe('EditorEngine scene ownership and indexes', () => {
       importedModel(secondRoot, 'second.glb', shared),
     )
 
+    engine.setSelection(firstRoot.uuid as ObjectUuid)
+    engine.removeModel(firstId)
     engine.removeModel(firstId)
     expect(engine.getModel(firstId)).toBeUndefined()
     expect(engine.getObject(firstRoot.uuid as ObjectUuid)).toBeUndefined()
@@ -344,6 +347,7 @@ describe('EditorEngine selection', () => {
     expect(engine.pick(100, 50)).toBe(mesh.uuid)
     expect(events).toEqual([])
 
+    engine.setSelection(mesh.uuid as ObjectUuid)
     engine.setSelection(mesh.uuid as ObjectUuid)
     scheduler.flush()
     const scene = renderer.renderedScenes.at(-1)
@@ -429,6 +433,7 @@ describe('EditorEngine viewport lifecycle', () => {
     })
 
     expect(renderer.pixelRatios).toEqual([2])
+    expect(engine.pick(0, 0)).toBeNull()
     const sizeCount = renderer.sizes.length
     engine.resize(0, 200)
     expect(renderer.sizes).toHaveLength(sizeCount)
@@ -446,6 +451,7 @@ describe('EditorEngine viewport lifecycle', () => {
     expect(renderer.renderedScenes).toHaveLength(renderCount + 1)
 
     engine.dispose()
+    expect(engine.pick(0, 0)).toBeNull()
   })
 
   it('emits context events and disposes renderer, controls, and DOM idempotently', () => {
@@ -467,6 +473,43 @@ describe('EditorEngine viewport lifecycle', () => {
     expect(renderer.disposeCount).toBe(1)
     expect(controls.disposeCount).toBe(1)
     expect(container.contains(renderer.domElement)).toBe(false)
+  })
+
+  it('handles duplicate mount, framing boundaries, and unmounted disposal', () => {
+    const { engine, renderer, controls, scheduler, container } =
+      mountedEngine()
+    engine.mount(container)
+    expect(renderer.pixelRatios).toEqual([1])
+
+    engine.frameAll()
+    engine.frameModel('missing' as ModelId)
+    const emptyId = engine.registerModel(
+      importedModel(new THREE.Group(), 'empty.glb'),
+    )
+    engine.frameModel(emptyId)
+
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(2, 4, 1),
+      new THREE.MeshBasicMaterial(),
+    )
+    mesh.position.set(4, 2, 0)
+    const framedId = engine.registerModel(
+      importedModel(mesh, 'framed.glb'),
+    )
+    const updateCount = controls.updateCount
+    engine.frameModel(framedId)
+    engine.frameAll()
+    scheduler.flush()
+    expect(controls.updateCount).toBeGreaterThan(updateCount)
+
+    engine.dispose()
+    expect(() =>
+      engine.registerModel(importedModel(new THREE.Group(), 'late.glb')),
+    ).toThrow('EditorEngine has been disposed.')
+
+    const defaultUnmountedEngine = new EditorEngine()
+    defaultUnmountedEngine.dispose()
+    defaultUnmountedEngine.dispose()
   })
 
   it('keeps model ids branded across the public query surface', () => {

@@ -86,6 +86,30 @@ describe('ResourceRegistry', () => {
       expect(dispose).toHaveBeenCalledTimes(1)
     }
   })
+
+  it('rejects acquisitions after disposal', () => {
+    const registry = new ResourceRegistry()
+
+    registry.dispose()
+
+    expect(() =>
+      registry.acquire(createDisposableResources().resources),
+    ).toThrow('Cannot acquire resources from a disposed registry.')
+  })
+
+  it('continues releasing other resource kinds when one disposer throws', () => {
+    const registry = new ResourceRegistry()
+    const collected = createDisposableResources()
+    collected.disposeSpies[0]?.mockImplementation(() => {
+      throw new Error('geometry cleanup failed')
+    })
+    const lease = registry.acquire(collected.resources)
+
+    expect(() => lease.release()).toThrow('geometry cleanup failed')
+    for (const dispose of collected.disposeSpies.slice(1)) {
+      expect(dispose).toHaveBeenCalledTimes(1)
+    }
+  })
 })
 
 describe('disposeCollectedModelResources', () => {
