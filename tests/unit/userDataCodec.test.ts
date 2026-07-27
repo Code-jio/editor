@@ -57,6 +57,17 @@ const { Object3D } = runtimeRequire('three') as {
   readonly Object3D: new () => object
 }
 
+function createNestedObject(depth: number): Record<string, unknown> {
+  const root: Record<string, unknown> = {}
+  let cursor = root
+  for (let level = 0; level < depth; level += 1) {
+    const child: Record<string, unknown> = {}
+    cursor.child = child
+    cursor = child
+  }
+  return root
+}
+
 describe('userDataCodec', () => {
   it('normalizes supported JSON data into an independent plain object', () => {
     const input = {
@@ -187,13 +198,7 @@ describe('userDataCodec', () => {
   })
 
   it('returns a blocking issue before traversing excessively deep input', () => {
-    const root: Record<string, unknown> = {}
-    let cursor = root
-    for (let depth = 0; depth < 20_000; depth += 1) {
-      const child: Record<string, unknown> = {}
-      cursor.child = child
-      cursor = child
-    }
+    const root = createNestedObject(20_000)
 
     expect(() => userDataCodec.validate(root)).not.toThrow()
     expect(userDataCodec.validate(root)).toEqual([
@@ -207,6 +212,20 @@ describe('userDataCodec', () => {
     expect(() => userDataCodec.normalize(root)).toThrow(
       UserDataValidationError,
     )
+  })
+
+  it('accepts depth 256 and blocks depth 257', () => {
+    const accepted = createNestedObject(256)
+    const blocked = createNestedObject(257)
+
+    expect(userDataCodec.validate(accepted)).toEqual([])
+    expect(() => userDataCodec.normalize(accepted)).not.toThrow()
+    expect(userDataCodec.validate(blocked)).toEqual([
+      expect.objectContaining({
+        code: 'UNSUPPORTED_TYPE',
+        severity: 'error',
+      }),
+    ])
   })
 
   it('rejects cyclic references and reports the repeated path', () => {
@@ -382,6 +401,115 @@ describe('userDataCodec', () => {
     expect(clonedNested).not.toBe(source.nested)
     expect(clonedItems).not.toBe(source.nested.items)
     expect(clonedItems[0]).not.toBe(source.nested.items[0])
+  })
+
+  it.each([
+    ['rewrite', () => ({ hijacked: true })],
+    ['primitive', () => 'hijacked'],
+    [
+      'throw',
+      () => {
+        throw new Error('Object.prototype.toJSON must not run')
+      },
+    ],
+  ])(
+    'isolates normalization from an Object.prototype.toJSON %s hook',
+    (_caseName, hookResult) => {
+      const previousDescriptor = Object.getOwnPropertyDescriptor(
+        Object.prototype,
+        'toJSON',
+      )
+      let hookCalls = 0
+      let issues: UserDataValidationIssue[] | undefined
+      let normalized: JsonObject | undefined
+      let caught: unknown
+
+      Object.defineProperty(Object.prototype, 'toJSON', {
+        configurable: true,
+        value() {
+          hookCalls += 1
+          return hookResult()
+        },
+      })
+
+      try {
+        issues = userDataCodec.validate({ safe: 1 })
+        try {
+          normalized = userDataCodec.normalize({ safe: 1 })
+        } catch (error) {
+          caught = error
+        }
+      } finally {
+        if (previousDescriptor === undefined) {
+          Reflect.deleteProperty(Object.prototype, 'toJSON')
+        } else {
+          Object.defineProperty(
+            Object.prototype,
+            'toJSON',
+            previousDescriptor,
+          )
+        }
+      }
+
+      expect(issues).toEqual([])
+      expect(caught).toBeUndefined()
+      expect(normalized).toEqual({ safe: 1 })
+      expect(hookCalls).toBe(0)
+    },
+  )
+
+  it('isolates nested arrays from Array.prototype.toJSON hooks', () => {
+    const previousDescriptor = Object.getOwnPropertyDescriptor(
+      Array.prototype,
+      'toJSON',
+    )
+    let hookCalls = 0
+    let normalized: JsonObject | undefined
+    let caught: unknown
+
+    Object.defineProperty(Array.prototype, 'toJSON', {
+      configurable: true,
+      value() {
+        hookCalls += 1
+        throw new Error('Array.prototype.toJSON must not run')
+      },
+    })
+
+    try {
+      try {
+        normalized = userDataCodec.normalize({
+          items: [{ value: -0 }, 2],
+        })
+      } catch (error) {
+        caught = error
+      }
+    } finally {
+      if (previousDescriptor === undefined) {
+        Reflect.deleteProperty(Array.prototype, 'toJSON')
+      } else {
+        Object.defineProperty(Array.prototype, 'toJSON', previousDescriptor)
+      }
+    }
+
+    expect(caught).toBeUndefined()
+    expect(normalized).toEqual({
+      items: [{ value: 0 }, 2],
+    })
+    expect(hookCalls).toBe(0)
+  })
+
+  it('accepts shared references that do not form a cycle', () => {
+    const shared = { nested: { value: 1 } }
+    const input = { left: shared, right: shared }
+
+    expect(userDataCodec.validate(input)).toEqual([])
+
+    const normalized = userDataCodec.normalize(input)
+    const left = normalized.left as JsonObject
+    const right = normalized.right as JsonObject
+
+    expect(normalized).toEqual(input)
+    expect(left).not.toBe(right)
   })
 
   it('canonicalizes negative zero through a JSON round trip', () => {
