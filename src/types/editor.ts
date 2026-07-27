@@ -1,125 +1,240 @@
-import type { JsonObject } from './json'
+import type * as THREE from 'three'
 
-declare const editorIdentifierBrand: unique symbol
+import type { EditorError } from './errors'
 
-type BrandedIdentifier<Name extends string> = string & {
-  readonly [editorIdentifierBrand]: Name
+export type Brand<T, Name extends string> = T & { readonly __brand: Name }
+
+export type ModelId = Brand<string, 'ModelId'>
+export type BatchId = Brand<string, 'BatchId'>
+export type QueueItemId = Brand<string, 'QueueItemId'>
+export type ResourceBundleId = Brand<string, 'ResourceBundleId'>
+export type ObjectUuid = Brand<string, 'ObjectUuid'>
+
+export interface OperationToken {
+  workspaceGeneration: number
+  operationId: string
 }
 
-export type ModelId = BrandedIdentifier<'ModelId'>
-export type ObjectUuid = BrandedIdentifier<'ObjectUuid'>
-export type QueueItemId = BrandedIdentifier<'QueueItemId'>
-export type BatchId = BrandedIdentifier<'BatchId'>
-export type OperationToken = BrandedIdentifier<'OperationToken'>
-
-export type ExportScope =
-  | { readonly kind: 'workspace' }
-  | { readonly kind: 'model'; readonly modelId: ModelId }
-  | {
-      readonly kind: 'selection'
-      readonly modelId: ModelId
-      readonly objectUuids: readonly ObjectUuid[]
-    }
-
-export interface EditorWarning {
-  readonly code: string
-  readonly message: string
-  readonly path?: string
-  readonly modelId?: ModelId
-  readonly details?: JsonObject
+export interface ModelResourceLease {
+  release(): void
 }
 
-export interface ExportArtifact {
-  readonly fileName: string
-  readonly mediaType: string
-  readonly contents: Blob
-  readonly scope: ExportScope
+export interface ModelSource {
+  batchId: BatchId
+  fileName: string
+  virtualPath: string
+  format: 'glb' | 'gltf' | 'fbx' | 'obj'
+  byteLength: number
 }
 
-export type DraftResolution = 'save' | 'discard' | 'cancel'
-
-export type DraftConfirmationReason =
-  | 'close-editor'
-  | 'clear-workspace'
-  | 'remove-model'
-  | 'replace-model'
-  | 'switch-selection'
-
-export interface DraftConfirmationContext {
-  readonly reason: DraftConfirmationReason
-  readonly dirtyModelIds: readonly ModelId[]
-  readonly affectedObjectUuids?: readonly ObjectUuid[]
-  readonly operationToken: OperationToken
+export interface ModelStatistics {
+  nodeCount: number
+  meshCount: number
+  triangleCount: number
+  materialCount: number
+  textureCount: number
+  animationCount: number
 }
 
-export interface ModelSourceDto {
-  readonly fileName: string
-  readonly mediaType: string
-  readonly byteLength: number
-  readonly lastModified?: number
+export interface ModelRecord {
+  modelId: ModelId
+  instanceOrdinal: number
+  source: ModelSource
+  root: THREE.Object3D
+  animations: THREE.AnimationClip[]
+  statistics: ModelStatistics
+  warnings: EditorWarning[]
+  resourceLease: ModelResourceLease
+  contentRevision: number
+  exportedRevision: number
 }
 
-export interface ModelMetricsDto {
-  readonly nodeCount: number
-  readonly triangleCount: number
-  readonly maximumTextureDimension: number
+export interface ModelSummaryDto {
+  modelId: ModelId
+  sourceName: string
+  format: ModelSource['format']
+  displayName: string
+  rootUuid: ObjectUuid
+  statistics: ModelStatistics
+  warningCount: number
+  contentRevision: number
+  exportedRevision: number
+  isDirty: boolean
 }
 
-export interface ModelObjectDto {
-  readonly uuid: ObjectUuid
-  readonly modelId: ModelId
-  readonly name: string
-  readonly objectType: string
-  readonly parentUuid: ObjectUuid | null
-  readonly childUuids: readonly ObjectUuid[]
-  readonly userData: JsonObject
+export interface SceneTreeNodeDto {
+  key: string
+  kind: 'virtual-root' | 'object'
+  modelId?: ModelId
+  objectUuid?: ObjectUuid
+  parentKey?: string
+  label: string
+  sourceName?: string
+  objectType?: string
+  userDataKeyCount: number
+  hasUserData: boolean
+  isModelRoot: boolean
+  isDirtyModel: boolean
+  searchableText: string
+  children: SceneTreeNodeDto[]
 }
 
-export interface ModelDto {
-  readonly id: ModelId
-  readonly name: string
-  readonly source: ModelSourceDto
-  readonly rootObjectUuid: ObjectUuid
-  readonly metrics: ModelMetricsDto
-  readonly importedAt: string
-  readonly warnings: readonly EditorWarning[]
-}
-
-export type ImportQueueStatus =
+export type QueueItemStatus =
   | 'queued'
-  | 'reading'
-  | 'parsing'
-  | 'ready'
+  | 'loading'
+  | 'succeeded'
   | 'failed'
   | 'cancelled'
 
-export interface ImportQueueItemDto {
-  readonly id: QueueItemId
-  readonly batchId: BatchId
-  readonly source: ModelSourceDto
-  readonly status: ImportQueueStatus
-  readonly modelId?: ModelId
-  readonly warnings: readonly EditorWarning[]
-  readonly errorMessage?: string
+export type LoadPhase =
+  | 'waiting'
+  | 'reading'
+  | 'resolving-dependencies'
+  | 'parsing'
+  | 'committing'
+  | 'finished'
+
+export interface FileDescriptor {
+  file: File
+  displayName: string
+  virtualPath: string
+  normalizedPath: string
+  extension: string
+  byteLength: number
 }
 
-export interface ImportBatchDto {
-  readonly id: BatchId
-  readonly itemIds: readonly QueueItemId[]
-  readonly totalBytes: number
-  readonly operationToken: OperationToken
+export interface LoadQueueItem {
+  queueItemId: QueueItemId
+  batchId: BatchId
+  bundleId: ResourceBundleId
+  mainFile: FileDescriptor
+  format: ModelSource['format']
+  stableOrder: number
+  attempt: number
+  status: QueueItemStatus
+  phase: LoadPhase
+  progress: number | null
+  warnings: EditorWarning[]
+  error: EditorError | null
 }
 
-export interface ModelImportRequestDto {
-  readonly queueItemId: QueueItemId
-  readonly batchId: BatchId
-  readonly source: ModelSourceDto
-  readonly contents: ArrayBuffer
-  readonly operationToken: OperationToken
+export interface CollectedModelResources {
+  geometries: Set<THREE.BufferGeometry>
+  materials: Set<THREE.Material>
+  textures: Set<THREE.Texture>
+  skeletons: Set<THREE.Skeleton>
 }
 
-export interface ModelImportResultDto {
-  readonly model: ModelDto
-  readonly objects: readonly ModelObjectDto[]
-  readonly warnings: readonly EditorWarning[]
+export interface ImportedModel {
+  root: THREE.Object3D
+  animations: THREE.AnimationClip[]
+  source: ModelSource
+  statistics: ModelStatistics
+  warnings: EditorWarning[]
+  resources: CollectedModelResources
+}
+
+export interface BatchAppendResult {
+  batchId: BatchId
+  queuedItemIds: QueueItemId[]
+  unrecognizedFiles: string[]
+  warnings: EditorWarning[]
+}
+
+export interface EditorWarning {
+  code: string
+  message: string
+  modelId?: ModelId
+  objectUuid?: ObjectUuid
+  queueItemId?: QueueItemId
+  resourcePath?: string
+}
+
+export type EngineEvent =
+  | { type: 'model-added'; modelId: ModelId }
+  | { type: 'model-removed'; modelId: ModelId }
+  | { type: 'selection-rendered'; uuid: ObjectUuid | null }
+  | { type: 'webgl-context-lost' }
+  | { type: 'webgl-context-restored' }
+
+export type QueueEvent =
+  | { type: 'batch-added'; batchId: BatchId }
+  | { type: 'item-updated'; queueItemId: QueueItemId }
+  | { type: 'idle' }
+
+export type LoadQueueItemDto = Omit<LoadQueueItem, 'mainFile'> & {
+  mainFileName: string
+  mainFileSize: number
+}
+
+export interface SelectedObjectDto {
+  uuid: ObjectUuid
+  modelId: ModelId
+  name: string
+  objectType: string
+  hierarchyPath: string
+}
+
+export interface UserDataUpdateResult {
+  changed: boolean
+  modelId: ModelId
+  contentRevision: number
+}
+
+export interface FeedbackMessage {
+  id: string
+  level: 'success' | 'warning' | 'error'
+  title: string
+  detail?: string
+  persistent: boolean
+}
+
+export type ExportScope =
+  | { kind: 'all' }
+  | { kind: 'model'; modelId: ModelId }
+
+export interface ExportRequest {
+  scope: ExportScope
+  token: OperationToken
+}
+
+export interface ExportArtifact {
+  fileName: string
+  data: ArrayBuffer
+  mimeType: 'model/gltf-binary'
+  exportedRevisions: ReadonlyMap<ModelId, number>
+  warnings: EditorWarning[]
+}
+
+export interface ExportPreflightResult {
+  scope: ExportScope
+  modelIds: ModelId[]
+  errors: EditorError[]
+  warnings: EditorWarning[]
+  canExport: boolean
+}
+
+export interface ExportModelSource {
+  listModels(): readonly Readonly<ModelRecord>[]
+  getModel(modelId: ModelId): Readonly<ModelRecord> | undefined
+}
+
+export interface GlbExportService {
+  preflight(scope: ExportScope): ExportPreflightResult
+  export(request: ExportRequest): Promise<ExportArtifact>
+}
+
+export type DraftResolution = 'apply' | 'discard' | 'cancel'
+
+export type DraftConfirmationReason =
+  | { kind: 'selection'; targetUuid: ObjectUuid | null }
+  | { kind: 'export'; scope: ExportScope }
+  | { kind: 'remove-model'; modelId: ModelId }
+  | { kind: 'clear-workspace' }
+  | { kind: 'switch-editor-mode'; targetMode: 'form' | 'json' }
+
+export interface DraftConfirmationContext {
+  currentUuid: ObjectUuid
+  currentModelId: ModelId
+  reason: DraftConfirmationReason
 }

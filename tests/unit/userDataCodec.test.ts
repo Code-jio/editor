@@ -1,8 +1,42 @@
 import { createRequire } from 'node:module'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 
 import { UserDataValidationError } from '@/types/errors'
-import type { EditorWarning } from '@/types/editor'
+import type {
+  BatchAppendResult,
+  BatchId,
+  CollectedModelResources,
+  DraftConfirmationContext,
+  EditorWarning,
+  EngineEvent,
+  ExportArtifact,
+  ExportScope,
+  FeedbackMessage,
+  FileDescriptor,
+  ImportedModel,
+  LoadQueueItem,
+  LoadQueueItemDto,
+  ModelId,
+  ModelSource,
+  ModelStatistics,
+  ModelSummaryDto,
+  ObjectUuid,
+  OperationToken,
+  QueueEvent,
+  QueueItemId,
+  ResourceBundleId,
+  SceneTreeNodeDto,
+  SelectedObjectDto,
+  UserDataUpdateResult,
+} from '@/types/editor'
+import type {
+  EditorError,
+  EditorErrorCode,
+  UserDataValidationCode,
+  UserDataValidationIssue,
+} from '@/types/errors'
+import type { JsonArray, JsonObject } from '@/types/json'
+import type { ConfirmationGateway, DownloadPort } from '@/types/ports'
 import { userDataCodec } from '@/utils/userDataCodec'
 
 interface JSDOMInstance {
@@ -34,14 +68,16 @@ describe('userDataCodec', () => {
     }
 
     const normalized = userDataCodec.normalize(input)
+    const normalizedNested = normalized.nested as JsonObject
+    const normalizedTags = normalizedNested.tags as JsonArray
 
     expect(normalized).toEqual(input)
     expect(normalized).not.toBe(input)
-    expect(normalized.nested).not.toBe(input.nested)
-    expect(normalized.nested.tags).not.toBe(input.nested.tags)
+    expect(normalizedNested).not.toBe(input.nested)
+    expect(normalizedTags).not.toBe(input.nested.tags)
 
     input.nested.tags[0] = 'changed'
-    expect(normalized.nested.tags[0]).toBe('a')
+    expect(normalizedTags[0]).toBe('a')
   })
 
   it('rejects non-object roots with a JSONPath error', () => {
@@ -143,26 +179,40 @@ describe('userDataCodec', () => {
     )
   })
 
-  it('rejects class instances and objects with non-plain prototypes', () => {
+  it('accepts null-prototype objects and normalizes them to JSON objects', () => {
+    const nullPrototype = Object.assign(
+      Object.create(null) as Record<string, unknown>,
+      {
+        value: 'valid',
+        nested: Object.assign(Object.create(null) as Record<string, unknown>, {
+          enabled: true,
+        }),
+      },
+    )
+
+    const normalized = userDataCodec.normalize(nullPrototype)
+
+    expect(normalized).toEqual({
+      value: 'valid',
+      nested: { enabled: true },
+    })
+    expect(Object.getPrototypeOf(normalized)).toBe(Object.prototype)
+    expect(Object.getPrototypeOf(normalized.nested as object)).toBe(
+      Object.prototype,
+    )
+  })
+
+  it('rejects class instances', () => {
     class CustomValue {
       value = 'invalid'
     }
 
-    const nullPrototype = Object.assign(Object.create(null) as object, {
-      value: 'invalid',
-    })
-
     expect(() => userDataCodec.normalize({ custom: new CustomValue() })).toThrow(
       UserDataValidationError,
     )
-    expect(() => userDataCodec.normalize({ nullPrototype })).toThrowError(
-      expect.objectContaining({ path: '$.nullPrototype' }),
-    )
   })
 
-  it('keeps gltfExtensions while emitting a warning instead of rejecting it', () => {
-    const warnings: EditorWarning[] = []
-    const warn = vi.fn((warning: EditorWarning) => warnings.push(warning))
+  it('returns the approved non-blocking warning for gltfExtensions', () => {
     const input = {
       gltfExtensions: {
         EXT_mesh_gpu_instancing: {
@@ -173,16 +223,91 @@ describe('userDataCodec', () => {
       },
     }
 
-    const normalized = userDataCodec.normalize(input, { warn })
+    const issues = userDataCodec.validate(input)
+    const normalized = userDataCodec.normalize(input)
 
     expect(normalized).toEqual(input)
-    expect(warn).toHaveBeenCalledOnce()
-    expect(warnings).toEqual([
-      expect.objectContaining({
-        code: 'GLTF_EXTENSIONS_PRESERVED',
+    expect(issues).toEqual([
+      {
+        code: 'GLTF_EXTENSIONS_PRESENT',
+        severity: 'warning',
         path: '$.gltfExtensions',
-      }),
+        message: expect.any(String),
+      },
     ])
+  })
+
+  it('collects multiple blocking validation issues without throwing', () => {
+    const sparse = new Array<unknown>(2)
+    sparse[1] = Number.POSITIVE_INFINITY
+
+    const issues = userDataCodec.validate({
+      missing: undefined,
+      invalidNumber: Number.NaN,
+      sparse,
+      dangerous: JSON.parse('{"__proto__":true}'),
+    })
+
+    expect(issues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          code: 'UNSUPPORTED_TYPE',
+          severity: 'error',
+          path: '$.missing',
+        }),
+        expect.objectContaining({
+          code: 'NON_FINITE_NUMBER',
+          severity: 'error',
+          path: '$.invalidNumber',
+        }),
+        expect.objectContaining({
+          code: 'SPARSE_ARRAY',
+          severity: 'error',
+          path: '$.sparse[0]',
+        }),
+        expect.objectContaining({
+          code: 'NON_FINITE_NUMBER',
+          severity: 'error',
+          path: '$.sparse[1]',
+        }),
+        expect.objectContaining({
+          code: 'DANGEROUS_KEY',
+          severity: 'error',
+          path: '$.dangerous["__proto__"]',
+        }),
+      ]),
+    )
+  })
+
+  it('preserves all validation issues on the thrown domain error', () => {
+    const input = {
+      first: undefined,
+      second: Number.NaN,
+      gltfExtensions: {},
+    }
+
+    let captured: unknown
+    try {
+      userDataCodec.normalize(input)
+    } catch (error) {
+      captured = error
+    }
+
+    expect(captured).toBeInstanceOf(UserDataValidationError)
+    expect(captured).toEqual(
+      expect.objectContaining({
+        code: 'INVALID_USER_DATA',
+        path: '$.first',
+        issues: [
+          expect.objectContaining({ code: 'UNSUPPORTED_TYPE' }),
+          expect.objectContaining({ code: 'NON_FINITE_NUMBER' }),
+          expect.objectContaining({
+            code: 'GLTF_EXTENSIONS_PRESENT',
+            severity: 'warning',
+          }),
+        ],
+      }),
+    )
   })
 
   it('clones validated userData without retaining nested references', () => {
@@ -193,12 +318,22 @@ describe('userDataCodec', () => {
     }
 
     const clone = userDataCodec.clone(source)
+    const clonedNested = clone.nested as JsonObject
+    const clonedItems = clonedNested.items as JsonArray
 
     expect(clone).toEqual(source)
     expect(clone).not.toBe(source)
-    expect(clone.nested).not.toBe(source.nested)
-    expect(clone.nested.items).not.toBe(source.nested.items)
-    expect(clone.nested.items[0]).not.toBe(source.nested.items[0])
+    expect(clonedNested).not.toBe(source.nested)
+    expect(clonedItems).not.toBe(source.nested.items)
+    expect(clonedItems[0]).not.toBe(source.nested.items[0])
+  })
+
+  it('canonicalizes negative zero through a JSON round trip', () => {
+    const normalized = userDataCodec.normalize({ value: -0 })
+
+    expect(Object.is(normalized.value, 0)).toBe(true)
+    expect(Object.is(normalized.value, -0)).toBe(false)
+    expect(userDataCodec.equals({ value: -0 }, { value: 0 })).toBe(true)
   })
 
   it('compares object keys without order while preserving array order', () => {
@@ -215,5 +350,242 @@ describe('userDataCodec', () => {
         { nested: { gamma: ['y', 'x'] }, alpha: 1 },
       ),
     ).toBe(false)
+  })
+
+  it('anchors the approved shared domain and port contracts', () => {
+    const modelId = 'model-1' as ModelId
+    const objectUuid = 'object-1' as ObjectUuid
+    const batchId = 'batch-1' as BatchId
+    const queueItemId = 'queue-1' as QueueItemId
+    const bundleId = 'bundle-1' as ResourceBundleId
+    const token = {
+      workspaceGeneration: 2,
+      operationId: 'export-1',
+    } satisfies OperationToken
+    const source = {
+      batchId,
+      fileName: 'scene.glb',
+      virtualPath: 'scene.glb',
+      format: 'glb',
+      byteLength: 64,
+    } satisfies ModelSource
+    const statistics = {
+      nodeCount: 1,
+      meshCount: 1,
+      triangleCount: 12,
+      materialCount: 1,
+      textureCount: 0,
+      animationCount: 0,
+    } satisfies ModelStatistics
+    const warning = {
+      code: 'FORMAT_CONVERSION',
+      message: 'Converted to GLB.',
+      modelId,
+      objectUuid,
+      queueItemId,
+      resourcePath: 'scene.glb',
+    } satisfies EditorWarning
+    const error = {
+      code: 'INVALID_USER_DATA',
+      severity: 'blocking',
+      scope: { kind: 'object', modelId, uuid: objectUuid },
+      userMessage: 'Invalid metadata.',
+      technicalMessage: 'Validation failed.',
+      resourcePath: 'scene.glb',
+      recoverable: true,
+    } satisfies EditorError
+    const fileDescriptor = {
+      file: {} as File,
+      displayName: 'scene.glb',
+      virtualPath: 'scene.glb',
+      normalizedPath: 'scene.glb',
+      extension: '.glb',
+      byteLength: 64,
+    } satisfies FileDescriptor
+    const queueItem = {
+      queueItemId,
+      batchId,
+      bundleId,
+      mainFile: fileDescriptor,
+      format: source.format,
+      stableOrder: 0,
+      attempt: 1,
+      status: 'loading',
+      phase: 'parsing',
+      progress: null,
+      warnings: [warning],
+      error: null,
+    } satisfies LoadQueueItem
+    const queueItemDto = {
+      queueItemId,
+      batchId,
+      bundleId,
+      format: source.format,
+      stableOrder: 0,
+      attempt: 1,
+      status: 'loading',
+      phase: 'parsing',
+      progress: null,
+      warnings: [warning],
+      error: null,
+      mainFileName: 'scene.glb',
+      mainFileSize: 64,
+    } satisfies LoadQueueItemDto
+    const resources = {
+      geometries: new Set(),
+      materials: new Set(),
+      textures: new Set(),
+      skeletons: new Set(),
+    } satisfies CollectedModelResources
+    const imported = {
+      root: {} as ImportedModel['root'],
+      animations: [] as ImportedModel['animations'],
+      source,
+      statistics,
+      warnings: [warning],
+      resources,
+    } satisfies ImportedModel
+    const summary = {
+      modelId,
+      sourceName: source.fileName,
+      format: source.format,
+      displayName: 'scene.glb',
+      rootUuid: objectUuid,
+      statistics,
+      warningCount: 1,
+      contentRevision: 1,
+      exportedRevision: 0,
+      isDirty: true,
+    } satisfies ModelSummaryDto
+    const treeNode = {
+      key: objectUuid,
+      kind: 'object',
+      modelId,
+      objectUuid,
+      label: 'Scene',
+      userDataKeyCount: 1,
+      hasUserData: true,
+      isModelRoot: true,
+      isDirtyModel: true,
+      searchableText: 'scene group metadata',
+      children: [],
+    } satisfies SceneTreeNodeDto
+    const batchResult = {
+      batchId,
+      queuedItemIds: [queueItemId],
+      unrecognizedFiles: [],
+      warnings: [warning],
+    } satisfies BatchAppendResult
+    const engineEvent = {
+      type: 'selection-rendered',
+      uuid: objectUuid,
+    } satisfies EngineEvent
+    const queueEvent = {
+      type: 'item-updated',
+      queueItemId,
+    } satisfies QueueEvent
+    const selected = {
+      uuid: objectUuid,
+      modelId,
+      name: 'Scene',
+      objectType: 'Group',
+      hierarchyPath: 'scene.glb / Scene',
+    } satisfies SelectedObjectDto
+    const updateResult = {
+      changed: true,
+      modelId,
+      contentRevision: 1,
+    } satisfies UserDataUpdateResult
+    const feedback = {
+      id: 'feedback-1',
+      level: 'warning',
+      title: 'Metadata warning',
+      persistent: false,
+    } satisfies FeedbackMessage
+    const scope = { kind: 'model', modelId } satisfies ExportScope
+    const artifact = {
+      fileName: 'scene.glb',
+      data: new ArrayBuffer(0),
+      mimeType: 'model/gltf-binary',
+      exportedRevisions: new Map([[modelId, 1]]),
+      warnings: [warning],
+    } satisfies ExportArtifact
+    const draftContext = {
+      currentUuid: objectUuid,
+      currentModelId: modelId,
+      reason: { kind: 'export', scope },
+    } satisfies DraftConfirmationContext
+    const confirmationGateway = {
+      async resolveDraft() {
+        return 'apply' as const
+      },
+      async confirmDiscardDirtyModels() {
+        return true
+      },
+      async confirmExportWarnings() {
+        return true
+      },
+    } satisfies ConfirmationGateway
+    const downloadPort = {
+      async download(artifact: ExportArtifact, downloadToken: OperationToken) {
+        expect(artifact.mimeType).toBe('model/gltf-binary')
+        expect(downloadToken).toBe(token)
+      },
+      dispose() {},
+    } satisfies DownloadPort
+
+    const validationCodes = {
+      ROOT_NOT_OBJECT: true,
+      UNSUPPORTED_TYPE: true,
+      NON_FINITE_NUMBER: true,
+      SPARSE_ARRAY: true,
+      CIRCULAR_REFERENCE: true,
+      NON_PLAIN_OBJECT: true,
+      DANGEROUS_KEY: true,
+      GLTF_EXTENSIONS_PRESENT: true,
+    } satisfies Record<UserDataValidationCode, true>
+    const errorCodes = {
+      NO_SUPPORTED_MAIN_FILE: true,
+      UNSUPPORTED_FORMAT: true,
+      MISSING_DEPENDENCY: true,
+      AMBIGUOUS_DEPENDENCY: true,
+      REMOTE_DEPENDENCY_BLOCKED: true,
+      FILE_READ_FAILED: true,
+      MODEL_PARSE_FAILED: true,
+      WEBGL_INITIALIZATION_FAILED: true,
+      INVALID_USER_DATA: true,
+      EXPORT_PREFLIGHT_FAILED: true,
+      EXPORT_GENERATION_FAILED: true,
+      DOWNLOAD_CREATION_FAILED: true,
+    } satisfies Record<EditorErrorCode, true>
+    const validationIssue = {
+      path: '$.value',
+      code: 'NON_FINITE_NUMBER',
+      severity: 'error',
+      message: 'Numbers must be finite.',
+    } satisfies UserDataValidationIssue
+
+    expect({
+      artifact,
+      batchResult,
+      confirmationGateway,
+      downloadPort,
+      draftContext,
+      engineEvent,
+      error,
+      errorCodes,
+      feedback,
+      imported,
+      queueEvent,
+      queueItem,
+      queueItemDto,
+      selected,
+      summary,
+      token,
+      treeNode,
+      updateResult,
+      validationCodes,
+      validationIssue,
+    }).toBeDefined()
   })
 })
