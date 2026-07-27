@@ -5,86 +5,86 @@
   "fixtures": [
     {
       "path": "generated/triangle.glb",
-      "sha256": null,
-      "size": null,
+      "sha256": "8f9b9d6e21701222fea96c6520454799058cea3873ec508bf014ceeb01004132",
+      "size": 1308,
       "semantic": "Valid binary glTF 2.0 containing one textured triangle."
     },
     {
       "path": "generated/gltf/model.gltf",
-      "sha256": null,
-      "size": null,
+      "sha256": "639e4bde652476bc7185685a30acb85cdaace0cdc9791b0373beceed944dd695",
+      "size": 2025,
       "semantic": "Valid JSON glTF 2.0 scene with external mesh and texture dependencies."
     },
     {
       "path": "generated/gltf/mesh.bin",
-      "sha256": null,
-      "size": null,
+      "sha256": "9d537f77cd61d4ac9cefe24bd8ac884075d4e4d43fa484509d71272fe54bc1b7",
+      "size": 68,
       "semantic": "Little-endian triangle positions and indices for the JSON glTF fixture."
     },
     {
       "path": "generated/gltf/textures/checker.png",
-      "sha256": null,
-      "size": null,
+      "sha256": "ce0d3766de1dc537095c7fd08a4c4caaa9aa731cefd2faeef65d375557c69778",
+      "size": 75,
       "semantic": "Fixed 2 by 2 RGBA checker texture used by the JSON glTF fixture."
     },
     {
       "path": "generated/fbx/model.fbx",
-      "sha256": null,
-      "size": null,
+      "sha256": "87e9b10705f0a88afd7befb9f2dc25d3de9313d14e7d0c8ca80ccfc8f828a38f",
+      "size": 3949,
       "semantic": "ASCII FBX 7.4 scene with geometry, model, material, texture, video, and connections."
     },
     {
       "path": "generated/fbx/textures/checker.png",
-      "sha256": null,
-      "size": null,
+      "sha256": "ce0d3766de1dc537095c7fd08a4c4caaa9aa731cefd2faeef65d375557c69778",
+      "size": 75,
       "semantic": "Fixed 2 by 2 RGBA checker texture referenced by the FBX fixture."
     },
     {
       "path": "generated/obj/model.obj",
-      "sha256": null,
-      "size": null,
+      "sha256": "3accaa1f11ac02efa282f07db062633db317506a327e3d049dc947de1bb46378",
+      "size": 191,
       "semantic": "Wavefront OBJ textured triangle with an external material library."
     },
     {
       "path": "generated/obj/materials/model.mtl",
-      "sha256": null,
-      "size": null,
+      "sha256": "70d4790b1b10e23d463191bb3ec4da731766d209a9ed3da5a2cade963f05c740",
+      "size": 139,
       "semantic": "Wavefront material referencing the shared checker texture by relative path."
     },
     {
       "path": "generated/obj/textures/checker.png",
-      "sha256": null,
-      "size": null,
+      "sha256": "ce0d3766de1dc537095c7fd08a4c4caaa9aa731cefd2faeef65d375557c69778",
+      "size": 75,
       "semantic": "Fixed 2 by 2 RGBA checker texture referenced by the OBJ material."
     },
     {
       "path": "generated/broken.glb",
-      "sha256": null,
-      "size": null,
+      "sha256": "dcf563773ad837042cbb81558d2c69438f6bde6c5ffdb162dbfe4751ed357d5f",
+      "size": 8,
       "semantic": "Intentionally truncated GLB header for invalid-file handling tests."
     },
     {
       "path": "generated/missing-dependency/model.gltf",
-      "sha256": null,
-      "size": null,
+      "sha256": "acf1fb9599bbd7c90dbb0e0c65ceaeefa0d1353a792887ab56365a818962fe69",
+      "size": 1525,
       "semantic": "JSON glTF referencing a relative buffer that intentionally does not exist."
     },
     {
       "path": "generated/ambiguous-dependency/model.gltf",
-      "sha256": null,
-      "size": null,
+      "sha256": "43754227ec2e8317650fa5d57765d6a09bb2ec50bb7550c8efffb12045cee378",
+      "size": 1517,
       "semantic": "JSON glTF referencing mesh.bin without an exact match while two basename candidates exist."
     },
     {
       "path": "generated/ambiguous-dependency/a/mesh.bin",
-      "sha256": null,
-      "size": null,
+      "sha256": "16a3aac46d105be028d30910c64109493c6a4c67f49cdd3b971e68c07cf33215",
+      "size": 68,
       "semantic": "First conflicting basename candidate for ambiguous dependency resolution."
     },
     {
       "path": "generated/ambiguous-dependency/b/mesh.bin",
-      "sha256": null,
-      "size": null,
+      "sha256": "7d9b9e530900a27938a82ca208f543596b02f09e96497cd844dd803cd1d7917a",
+      "size": 68,
       "semantic": "Second conflicting basename candidate for ambiguous dependency resolution."
     }
   ]
