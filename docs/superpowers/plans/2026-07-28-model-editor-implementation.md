@@ -238,6 +238,10 @@ Cases:
 - root must be a plain object;
 - rejects `undefined`, function, Symbol, BigInt, Date, Map, Set, DOM values,
   Three.js values, sparse arrays, non-finite numbers, cycles, and `__proto__`;
+- rejects arrays whose prototype is not the current realm `Array.prototype`
+  without reading inherited `constructor`, `toJSON`, or getters;
+- returns a blocking `UNSUPPORTED_TYPE` issue above the explicit
+  `MAX_USER_DATA_DEPTH = 256` boundary before JSON serialization;
 - warns but does not reject `gltfExtensions`;
 - `clone()` returns an independent normalized object;
 - `equals()` ignores object key order and preserves array order;
@@ -280,7 +284,9 @@ export interface UserDataCodec {
 
 Use an iterative or guarded recursive traversal with `WeakSet`. Do not rely only
 on `JSON.stringify`, because it silently converts or drops several forbidden
-values.
+values. Guard every recursive object/array/value path with
+`MAX_USER_DATA_DEPTH = 256`; over-limit input must return a blocking validation
+issue rather than throwing `RangeError`.
 
 - [ ] **Step 4: Run GREEN and typecheck**
 

@@ -8,6 +8,8 @@ import type { JsonObject, JsonValue } from '@/types/json'
 const IDENTIFIER_PROPERTY = /^[A-Za-z_$][A-Za-z0-9_$]*$/u
 const ARRAY_INDEX = /^(0|[1-9]\d*)$/u
 
+export const MAX_USER_DATA_DEPTH = 256
+
 function propertyPath(path: string, property: string): string {
   return property !== '__proto__' && IDENTIFIER_PROPERTY.test(property)
     ? `${path}.${property}`
@@ -24,25 +26,43 @@ function addIssue(
   issues.push({ path, code, severity, message })
 }
 
+function exceedsMaximumDepth(
+  path: string,
+  depth: number,
+  issues: UserDataValidationIssue[],
+): boolean {
+  if (depth <= MAX_USER_DATA_DEPTH) {
+    return false
+  }
+
+  addIssue(
+    issues,
+    path,
+    'UNSUPPORTED_TYPE',
+    'error',
+    `userData depth exceeds the maximum of ${MAX_USER_DATA_DEPTH}.`,
+  )
+  return true
+}
+
 function validateArray(
   input: unknown[],
   path: string,
   ancestors: Set<object>,
   issues: UserDataValidationIssue[],
+  depth: number,
 ): void {
-  const prototype = Object.getPrototypeOf(input) as
-    | { constructor?: { name?: string } }
-    | null
-  if (
-    prototype !== Array.prototype &&
-    prototype?.constructor?.name !== 'Array'
-  ) {
+  if (exceedsMaximumDepth(path, depth, issues)) {
+    return
+  }
+
+  if (Object.getPrototypeOf(input) !== Array.prototype) {
     addIssue(
       issues,
       path,
       'NON_PLAIN_OBJECT',
       'error',
-      'Array subclasses are not supported.',
+      'Arrays must use the current realm Array.prototype.',
     )
     return
   }
@@ -101,7 +121,7 @@ function validateArray(
       continue
     }
 
-    validateValue(descriptor.value, itemPath, ancestors, issues)
+    validateValue(descriptor.value, itemPath, ancestors, issues, depth + 1)
   }
 }
 
@@ -110,7 +130,12 @@ function validateObject(
   path: string,
   ancestors: Set<object>,
   issues: UserDataValidationIssue[],
+  depth: number,
 ): void {
+  if (exceedsMaximumDepth(path, depth, issues)) {
+    return
+  }
+
   const prototype = Object.getPrototypeOf(input)
   if (prototype !== Object.prototype && prototype !== null) {
     addIssue(
@@ -172,7 +197,7 @@ function validateObject(
       continue
     }
 
-    validateValue(descriptor.value, itemPath, ancestors, issues)
+    validateValue(descriptor.value, itemPath, ancestors, issues, depth + 1)
   }
 }
 
@@ -181,7 +206,12 @@ function validateValue(
   path: string,
   ancestors: Set<object>,
   issues: UserDataValidationIssue[],
+  depth: number,
 ): void {
+  if (exceedsMaximumDepth(path, depth, issues)) {
+    return
+  }
+
   if (input === null) {
     return
   }
@@ -228,13 +258,14 @@ function validateValue(
       ancestors.add(input)
       try {
         if (Array.isArray(input)) {
-          validateArray(input, path, ancestors, issues)
+          validateArray(input, path, ancestors, issues, depth)
         } else {
           validateObject(
             input as Record<string, unknown>,
             path,
             ancestors,
             issues,
+            depth,
           )
         }
       } finally {
@@ -276,6 +307,7 @@ function validate(input: unknown): UserDataValidationIssue[] {
     '$',
     ancestors,
     issues,
+    0,
   )
   return issues
 }
