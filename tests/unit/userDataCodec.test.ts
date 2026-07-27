@@ -37,7 +37,9 @@ import type {
 } from '@/types/errors'
 import type { JsonArray, JsonObject } from '@/types/json'
 import type { ConfirmationGateway, DownloadPort } from '@/types/ports'
-import { userDataCodec } from '@/utils/userDataCodec'
+import * as userDataCodecModule from '@/utils/userDataCodec'
+
+const { userDataCodec } = userDataCodecModule
 
 interface JSDOMInstance {
   readonly window: {
@@ -150,6 +152,60 @@ describe('userDataCodec', () => {
         name: 'UserDataValidationError',
         path: '$.sparse[1]',
       }),
+    )
+  })
+
+  it('rejects arrays with a forged prototype without invoking inherited getters', () => {
+    const hostilePrototype = Object.create(Array.prototype) as object
+    Object.defineProperties(hostilePrototype, {
+      constructor: {
+        get() {
+          throw new Error('constructor getter must not run')
+        },
+      },
+      toJSON: {
+        get() {
+          throw new Error('toJSON getter must not run')
+        },
+      },
+    })
+    const hostileArray = [Number.POSITIVE_INFINITY]
+    Object.setPrototypeOf(hostileArray, hostilePrototype)
+
+    expect(Array.isArray(hostileArray)).toBe(true)
+    expect(() => userDataCodec.validate({ hostileArray })).not.toThrow()
+    expect(userDataCodec.validate({ hostileArray })).toEqual([
+      expect.objectContaining({
+        code: 'NON_PLAIN_OBJECT',
+        severity: 'error',
+        path: '$.hostileArray',
+      }),
+    ])
+    expect(() => userDataCodec.normalize({ hostileArray })).toThrow(
+      UserDataValidationError,
+    )
+  })
+
+  it('returns a blocking issue before traversing excessively deep input', () => {
+    const root: Record<string, unknown> = {}
+    let cursor = root
+    for (let depth = 0; depth < 20_000; depth += 1) {
+      const child: Record<string, unknown> = {}
+      cursor.child = child
+      cursor = child
+    }
+
+    expect(() => userDataCodec.validate(root)).not.toThrow()
+    expect(userDataCodec.validate(root)).toEqual([
+      expect.objectContaining({
+        code: 'UNSUPPORTED_TYPE',
+        severity: 'error',
+        message: expect.stringContaining('depth'),
+      }),
+    ])
+    expect(userDataCodecModule).toHaveProperty('MAX_USER_DATA_DEPTH', 256)
+    expect(() => userDataCodec.normalize(root)).toThrow(
+      UserDataValidationError,
     )
   })
 

@@ -713,11 +713,14 @@ interface UserDataCodec {
 
 - 根值必须是普通对象；
 - 对象原型只允许 `Object.prototype` 或 `null`；
+- 数组只允许当前 realm 的 `Array.prototype`，不得读取可伪造的继承属性来判断；
 - 数字必须是有限值；
 - 数组不得包含空槽；
 - 拒绝 `undefined`、函数、Symbol、BigInt 和循环引用；
 - 拒绝 Date、Map、Set、DOM、Three.js 实例和其他自定义类实例；
 - 拒绝会通过对象赋值改变原型链的 `__proto__` 键；
+- 递归深度上限为 `256`；超出时返回阻断级 `UNSUPPORTED_TYPE`，不得冒出
+  `RangeError`，也不得继续进入 `JSON.stringify()`；
 - 检测到 `gltfExtensions` 生成非阻断警告；
 - 递归校验成功后执行 JSON 序列化往返，返回规范化深拷贝。
 
