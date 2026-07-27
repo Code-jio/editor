@@ -48,11 +48,11 @@ function createFile(
 
 function createHarness(files: readonly File[]) {
   let nextUrl = 0
-  const createObjectURL = vi.fn((_blob: Blob) => {
+  const createObjectURL = vi.fn(() => {
     nextUrl += 1
     return `blob:attempt/${nextUrl}`
   })
-  const revokeObjectURL = vi.fn((_url: string) => undefined)
+  const revokeObjectURL = vi.fn(() => undefined)
   const objectUrls: ObjectUrlPort = {
     createObjectURL,
     revokeObjectURL,
