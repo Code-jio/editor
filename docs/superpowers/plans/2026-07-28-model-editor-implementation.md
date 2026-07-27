@@ -15,7 +15,7 @@ engine, draft protection, confirmation, and export transactions. Import format
 differences are isolated behind adapters; export uses glTF `extras` with
 round-trip verification.
 
-**Tech Stack:** Vue 3.5.40, Vite 8.1.5, TypeScript 7.0.2, Three.js 0.185.1,
+**Tech Stack:** Vue 3.5.40, Vite 8.1.5, TypeScript 5.9.3, Three.js 0.185.1,
 Element Plus 2.14.3, Pinia 4.0.2, Vitest 4.1.10, Vue Test Utils 2.4.11,
 Playwright 1.62.0, pnpm 11.9.0, Node 24.
 
@@ -65,7 +65,7 @@ Development:
 ```text
 vite 8.1.5
 @vitejs/plugin-vue 6.0.8
-typescript 7.0.2
+typescript 5.9.3
 vue-tsc 3.3.8
 @vue/tsconfig 0.9.1
 @types/node 24.13.3

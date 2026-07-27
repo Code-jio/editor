@@ -11,8 +11,6 @@
   },
   "include": [
     "*.config.ts",
-    "eslint.config.js",
-    "tests/**/*.ts",
-    "tests/**/*.mjs"
+    "eslint.config.js"
   ]
 }
