@@ -190,9 +190,7 @@ function getOperationAvailability(
       && !isClearingWorkspace,
     canRetryQueueItems:
       queueActionsAvailable
-      && state.queueItems.some(
-        (item) => item.status === 'failed' || item.status === 'cancelled',
-      ),
+      && state.queueItems.some((item) => item.status === 'failed'),
     canRemoveQueueItems:
       queueActionsAvailable
       && state.queueItems.some(
