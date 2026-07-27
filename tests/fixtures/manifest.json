@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "generator": "tests/fixtures/generate-fixtures.mjs",
-  "license": "Repository-authored test data distributed under the repository license.",
+  "provenance": "Repository-authored with no third-party assets; intended for this project's internal test use.",
   "fixtures": [
     {
       "path": "generated/triangle.glb",
@@ -29,8 +29,8 @@
     },
     {
       "path": "generated/fbx/model.fbx",
-      "sha256": "87e9b10705f0a88afd7befb9f2dc25d3de9313d14e7d0c8ca80ccfc8f828a38f",
-      "size": 3949,
+      "sha256": "98a96c8df111ba0db7931016d56046a19a51a905e7071d2a947eb0dd2d57164a",
+      "size": 3082,
       "semantic": "ASCII FBX 7.4 scene with geometry, model, material, texture, video, and connections."
     },
     {
