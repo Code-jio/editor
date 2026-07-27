@@ -43,10 +43,7 @@ function getBaseLabel(object: ModelRecord['root']): string {
 }
 
 function getRootIdentity(model: Readonly<ModelRecord>): string {
-  return [
-    model.source.virtualPath.toLocaleLowerCase(),
-    getBaseLabel(model.root).toLocaleLowerCase(),
-  ].join('\u0000')
+  return getBaseLabel(model.root).toLocaleLowerCase()
 }
 
 function getRootLabels(

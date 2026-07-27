@@ -160,7 +160,7 @@ describe('scene-tree projection', () => {
     expect(secondRoot.name).toBe('Vehicle')
   })
 
-  it('does not suffix roots that only share a name or only share a source', () => {
+  it('suffixes matching display names across sources but not different names from one source', () => {
     const sameNameFirst = new Group()
     sameNameFirst.name = 'Vehicle'
     const sameNameSecond = new Group()
@@ -185,7 +185,7 @@ describe('scene-tree projection', () => {
 
     expect(
       projection.nodes[0]?.children.map((node) => node.label),
-    ).toEqual(['Vehicle', 'Vehicle', 'Wheel'])
+    ).toEqual(['Vehicle (1)', 'Vehicle (2)', 'Wheel'])
   })
 
   it('projects source ownership, metadata key count, searchable keys, and model dirty state', () => {

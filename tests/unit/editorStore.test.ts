@@ -289,6 +289,28 @@ describe('editor DTO store', () => {
     })
   })
 
+  it.each([
+    { status: 'queued', canRetry: false, canRemove: true },
+    { status: 'loading', canRetry: false, canRemove: false },
+    { status: 'succeeded', canRetry: false, canRemove: false },
+    { status: 'failed', canRetry: true, canRemove: true },
+    { status: 'cancelled', canRetry: false, canRemove: true },
+  ] satisfies ReadonlyArray<{
+    status: LoadQueueItemDto['status']
+    canRetry: boolean
+    canRemove: boolean
+  }>)(
+    'exposes retry=$canRetry and remove=$canRemove for $status queue items',
+    ({ status, canRetry, canRemove }) => {
+      const store = useEditorStore()
+
+      store.setQueueItems([createQueueItem(status)])
+
+      expect(store.operationAvailability.canRetryQueueItems).toBe(canRetry)
+      expect(store.operationAvailability.canRemoveQueueItems).toBe(canRemove)
+    },
+  )
+
   it('enforces loading/export/remove and export/apply mutual exclusion while loading can clear', () => {
     const store = useEditorStore()
     store.setModels([createSummary('model-a')])
