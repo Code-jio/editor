@@ -80,18 +80,85 @@ function exceedsMaximumDepth(
   return true
 }
 
-function validateArray(
-  input: unknown[],
+const NO_SNAPSHOT = Symbol('NO_SNAPSHOT')
+
+type SnapshotValue = JsonValue | typeof NO_SNAPSHOT
+
+interface CapturedProperty {
+  readonly key: string | symbol
+  readonly descriptor: PropertyDescriptor | undefined
+  readonly failed: boolean
+}
+
+interface InspectionResult {
+  readonly issues: UserDataValidationIssue[]
+  readonly snapshot: JsonObject | typeof NO_SNAPSHOT
+}
+
+function addInspectionFailure(
+  issues: UserDataValidationIssue[],
+  path: string,
+  operation: string,
+): void {
+  addIssue(
+    issues,
+    path,
+    'UNSUPPORTED_TYPE',
+    'error',
+    `Unable to safely inspect userData ${operation}.`,
+  )
+}
+
+function keyPath(path: string, key: string | symbol): string {
+  return typeof key === 'symbol'
+    ? `${path}[${String(key)}]`
+    : propertyPath(path, key)
+}
+
+function captureOwnProperties(
+  input: object,
+  path: string,
+  issues: UserDataValidationIssue[],
+): CapturedProperty[] | undefined {
+  let keys: (string | symbol)[]
+  try {
+    keys = Reflect.ownKeys(input)
+  } catch {
+    addInspectionFailure(issues, path, 'own keys')
+    return undefined
+  }
+
+  return keys.map((key) => {
+    try {
+      const descriptor = Reflect.getOwnPropertyDescriptor(input, key)
+      if (descriptor === undefined) {
+        addInspectionFailure(issues, keyPath(path, key), 'property descriptor')
+        return { key, descriptor, failed: true }
+      }
+      return { key, descriptor, failed: false }
+    } catch {
+      addInspectionFailure(issues, keyPath(path, key), 'property descriptor')
+      return { key, descriptor: undefined, failed: true }
+    }
+  })
+}
+
+function inspectArray(
+  input: object,
   path: string,
   ancestors: WeakSet<object>,
   issues: UserDataValidationIssue[],
   depth: number,
-): void {
-  if (exceedsMaximumDepth(path, depth, issues)) {
-    return
+): SnapshotValue {
+  let prototype: object | null
+  try {
+    prototype = Reflect.getPrototypeOf(input)
+  } catch {
+    addInspectionFailure(issues, path, 'prototype')
+    return NO_SNAPSHOT
   }
 
-  if (Object.getPrototypeOf(input) !== Array.prototype) {
+  if (prototype !== Array.prototype) {
     addIssue(
       issues,
       path,
@@ -99,37 +166,79 @@ function validateArray(
       'error',
       'Arrays must use the current realm Array.prototype.',
     )
-    return
+    return NO_SNAPSHOT
   }
 
-  for (const symbolKey of Object.getOwnPropertySymbols(input)) {
-    addIssue(
-      issues,
-      `${path}[${String(symbolKey)}]`,
-      'UNSUPPORTED_TYPE',
-      'error',
-      'Symbol keys are not valid JSON properties.',
-    )
+  const properties = captureOwnProperties(input, path, issues)
+  if (properties === undefined) {
+    return NO_SNAPSHOT
   }
 
-  for (const key of Object.getOwnPropertyNames(input)) {
-    if (key === 'length') {
+  const lengthProperty = properties.find(({ key }) => key === 'length')
+  if (lengthProperty === undefined) {
+    addInspectionFailure(issues, `${path}.length`, 'array length')
+    return NO_SNAPSHOT
+  }
+
+  if (lengthProperty.failed) {
+    return NO_SNAPSHOT
+  }
+
+  const lengthDescriptor = lengthProperty.descriptor
+  if (
+    lengthDescriptor === undefined ||
+    !('value' in lengthDescriptor) ||
+    lengthDescriptor.enumerable ||
+    typeof lengthDescriptor.value !== 'number' ||
+    !Number.isSafeInteger(lengthDescriptor.value) ||
+    lengthDescriptor.value < 0 ||
+    lengthDescriptor.value > 0xffff_ffff
+  ) {
+    addInspectionFailure(issues, `${path}.length`, 'array length')
+    return NO_SNAPSHOT
+  }
+
+  const length = lengthDescriptor.value
+  const entries = new Map<number, CapturedProperty>()
+  let valid = true
+
+  for (const property of properties) {
+    if (property.key === 'length') {
       continue
     }
-    if (!ARRAY_INDEX.test(key) || Number(key) >= input.length) {
+
+    if (typeof property.key === 'symbol') {
       addIssue(
         issues,
-        propertyPath(path, key),
+        keyPath(path, property.key),
+        'UNSUPPORTED_TYPE',
+        'error',
+        'Symbol keys are not valid JSON properties.',
+      )
+      valid = false
+      continue
+    }
+
+    if (!ARRAY_INDEX.test(property.key) || Number(property.key) >= length) {
+      addIssue(
+        issues,
+        propertyPath(path, property.key),
         'UNSUPPORTED_TYPE',
         'error',
         'Named array properties are not valid JSON.',
       )
+      valid = false
+      continue
     }
+
+    entries.set(Number(property.key), property)
   }
 
-  for (let index = 0; index < input.length; index += 1) {
+  const snapshot: JsonValue[] = []
+  for (let index = 0; index < length; index += 1) {
     const itemPath = `${path}[${index}]`
-    if (!Object.prototype.hasOwnProperty.call(input, index)) {
+    const property = entries.get(index)
+    if (property === undefined) {
       addIssue(
         issues,
         itemPath,
@@ -137,10 +246,16 @@ function validateArray(
         'error',
         'Sparse arrays are not valid JSON.',
       )
+      valid = false
       continue
     }
 
-    const descriptor = Object.getOwnPropertyDescriptor(input, String(index))
+    if (property.failed) {
+      valid = false
+      continue
+    }
+
+    const descriptor = property.descriptor
     if (
       descriptor === undefined ||
       !('value' in descriptor) ||
@@ -153,25 +268,54 @@ function validateArray(
         'error',
         'Array entries must be enumerable data properties.',
       )
+      valid = false
       continue
     }
 
-    validateValue(descriptor.value, itemPath, ancestors, issues, depth + 1)
+    const itemSnapshot = inspectValue(
+      descriptor.value,
+      itemPath,
+      ancestors,
+      issues,
+      depth + 1,
+    )
+    if (itemSnapshot === NO_SNAPSHOT) {
+      valid = false
+      continue
+    }
+
+    Object.defineProperty(snapshot, String(index), {
+      configurable: true,
+      enumerable: true,
+      value: itemSnapshot,
+      writable: true,
+    })
   }
+
+  Object.defineProperty(snapshot, 'toJSON', {
+    configurable: false,
+    enumerable: false,
+    value: undefined,
+    writable: false,
+  })
+  return valid ? snapshot : NO_SNAPSHOT
 }
 
-function validateObject(
-  input: Record<string, unknown>,
+function inspectObject(
+  input: object,
   path: string,
   ancestors: WeakSet<object>,
   issues: UserDataValidationIssue[],
   depth: number,
-): void {
-  if (exceedsMaximumDepth(path, depth, issues)) {
-    return
+): SnapshotValue {
+  let prototype: object | null
+  try {
+    prototype = Reflect.getPrototypeOf(input)
+  } catch {
+    addInspectionFailure(issues, path, 'prototype')
+    return NO_SNAPSHOT
   }
 
-  const prototype = Object.getPrototypeOf(input)
   if (prototype !== Object.prototype && prototype !== null) {
     addIssue(
       issues,
@@ -180,23 +324,32 @@ function validateObject(
       'error',
       'Expected an object with Object.prototype or a null prototype.',
     )
-    return
+    return NO_SNAPSHOT
   }
 
-  for (const symbolKey of Object.getOwnPropertySymbols(input)) {
-    addIssue(
-      issues,
-      `${path}[${String(symbolKey)}]`,
-      'UNSUPPORTED_TYPE',
-      'error',
-      'Symbol keys are not valid JSON properties.',
-    )
+  const properties = captureOwnProperties(input, path, issues)
+  if (properties === undefined) {
+    return NO_SNAPSHOT
   }
 
-  for (const key of Object.getOwnPropertyNames(input)) {
-    const itemPath = propertyPath(path, key)
-    const descriptor = Object.getOwnPropertyDescriptor(input, key)
+  const snapshot = Object.create(null) as JsonObject
+  let valid = true
 
+  for (const property of properties) {
+    const itemPath = keyPath(path, property.key)
+    if (typeof property.key === 'symbol') {
+      addIssue(
+        issues,
+        itemPath,
+        'UNSUPPORTED_TYPE',
+        'error',
+        'Symbol keys are not valid JSON properties.',
+      )
+      valid = false
+      continue
+    }
+
+    const key = property.key
     if (key === '__proto__') {
       addIssue(
         issues,
@@ -205,6 +358,7 @@ function validateObject(
         'error',
         'Own __proto__ properties are not allowed.',
       )
+      valid = false
     }
 
     if (key === 'gltfExtensions') {
@@ -217,6 +371,12 @@ function validateObject(
       )
     }
 
+    if (property.failed) {
+      valid = false
+      continue
+    }
+
+    const descriptor = property.descriptor
     if (
       descriptor === undefined ||
       !('value' in descriptor) ||
@@ -229,32 +389,54 @@ function validateObject(
         'error',
         'Object entries must be enumerable data properties.',
       )
+      valid = false
       continue
     }
 
-    validateValue(descriptor.value, itemPath, ancestors, issues, depth + 1)
+    const itemSnapshot = inspectValue(
+      descriptor.value,
+      itemPath,
+      ancestors,
+      issues,
+      depth + 1,
+    )
+    if (itemSnapshot === NO_SNAPSHOT) {
+      valid = false
+      continue
+    }
+
+    if (key !== '__proto__') {
+      Object.defineProperty(snapshot, key, {
+        configurable: true,
+        enumerable: true,
+        value: itemSnapshot,
+        writable: true,
+      })
+    }
   }
+
+  return valid ? snapshot : NO_SNAPSHOT
 }
 
-function validateValue(
+function inspectValue(
   input: unknown,
   path: string,
   ancestors: WeakSet<object>,
   issues: UserDataValidationIssue[],
   depth: number,
-): void {
+): SnapshotValue {
   if (exceedsMaximumDepth(path, depth, issues)) {
-    return
+    return NO_SNAPSHOT
   }
 
   if (input === null) {
-    return
+    return null
   }
 
   switch (typeof input) {
     case 'string':
     case 'boolean':
-      return
+      return input
     case 'number':
       if (!Number.isFinite(input)) {
         addIssue(
@@ -264,8 +446,9 @@ function validateValue(
           'error',
           'Numbers must be finite.',
         )
+        return NO_SNAPSHOT
       }
-      return
+      return input
     case 'bigint':
     case 'function':
     case 'symbol':
@@ -277,7 +460,7 @@ function validateValue(
         'error',
         `${typeof input} values are not valid JSON.`,
       )
-      return
+      return NO_SNAPSHOT
     case 'object': {
       if (ancestors.has(input)) {
         addIssue(
@@ -287,33 +470,35 @@ function validateValue(
           'error',
           'Circular references are not valid JSON.',
         )
-        return
+        return NO_SNAPSHOT
+      }
+
+      let isArray: boolean
+      try {
+        isArray = Array.isArray(input)
+      } catch {
+        addInspectionFailure(issues, path, 'object type')
+        return NO_SNAPSHOT
       }
 
       ancestors.add(input)
       try {
-        if (Array.isArray(input)) {
-          validateArray(input, path, ancestors, issues, depth)
-        } else {
-          validateObject(
-            input as Record<string, unknown>,
-            path,
-            ancestors,
-            issues,
-            depth,
-          )
-        }
+        return isArray
+          ? inspectArray(input, path, ancestors, issues, depth)
+          : inspectObject(input, path, ancestors, issues, depth)
       } finally {
         ancestors.delete(input)
       }
     }
   }
+
+  return NO_SNAPSHOT
 }
 
-function validate(input: unknown): UserDataValidationIssue[] {
+function inspectAndSnapshot(input: unknown): InspectionResult {
   const issues: UserDataValidationIssue[] = []
 
-  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+  if (input === null || typeof input !== 'object') {
     addIssue(
       issues,
       '$',
@@ -321,121 +506,50 @@ function validate(input: unknown): UserDataValidationIssue[] {
       'error',
       'userData root must be a plain object.',
     )
-    return issues
+    return { issues, snapshot: NO_SNAPSHOT }
   }
 
-  const prototype = Object.getPrototypeOf(input)
-  if (prototype !== Object.prototype && prototype !== null) {
+  let isArray: boolean
+  try {
+    isArray = Array.isArray(input)
+  } catch {
+    addInspectionFailure(issues, '$', 'root object type')
+    return { issues, snapshot: NO_SNAPSHOT }
+  }
+
+  if (isArray) {
     addIssue(
       issues,
       '$',
-      'NON_PLAIN_OBJECT',
+      'ROOT_NOT_OBJECT',
       'error',
-      'userData root must use Object.prototype or a null prototype.',
+      'userData root must be a plain object.',
     )
-    return issues
+    return { issues, snapshot: NO_SNAPSHOT }
   }
 
   const ancestors = new WeakSet<object>([input])
-  validateObject(
-    input as Record<string, unknown>,
-    '$',
-    ancestors,
+  const snapshot = inspectObject(input, '$', ancestors, issues, 0)
+  return {
     issues,
-    0,
-  )
-  return issues
+    snapshot: snapshot === NO_SNAPSHOT ? NO_SNAPSHOT : (snapshot as JsonObject),
+  }
 }
 
-function snapshotFailure(path: string): never {
-  throw new UserDataValidationError([
-    {
-      path,
-      code: 'UNSUPPORTED_TYPE',
-      severity: 'error',
-      message: 'userData changed after validation.',
-    },
-  ])
-}
-
-function createSafeSnapshot(input: unknown, path: string): JsonValue {
-  if (input === null) {
-    return null
-  }
-
-  switch (typeof input) {
-    case 'string':
-    case 'boolean':
-    case 'number':
-      return input
-    case 'object': {
-      if (Array.isArray(input)) {
-        const snapshot: JsonValue[] = []
-        for (let index = 0; index < input.length; index += 1) {
-          const itemPath = `${path}[${index}]`
-          const descriptor = Object.getOwnPropertyDescriptor(
-            input,
-            String(index),
-          )
-          if (
-            descriptor === undefined ||
-            !('value' in descriptor) ||
-            !descriptor.enumerable
-          ) {
-            return snapshotFailure(itemPath)
-          }
-          Object.defineProperty(snapshot, String(index), {
-            configurable: true,
-            enumerable: true,
-            value: createSafeSnapshot(descriptor.value, itemPath),
-            writable: true,
-          })
-        }
-        Object.defineProperty(snapshot, 'toJSON', {
-          configurable: false,
-          enumerable: false,
-          value: undefined,
-          writable: false,
-        })
-        return snapshot
-      }
-
-      const snapshot = Object.create(null) as JsonObject
-      for (const key of Object.getOwnPropertyNames(input)) {
-        const itemPath = propertyPath(path, key)
-        const descriptor = Object.getOwnPropertyDescriptor(input, key)
-        if (
-          descriptor === undefined ||
-          !('value' in descriptor) ||
-          !descriptor.enumerable
-        ) {
-          return snapshotFailure(itemPath)
-        }
-        Object.defineProperty(snapshot, key, {
-          configurable: true,
-          enumerable: true,
-          value: createSafeSnapshot(descriptor.value, itemPath),
-          writable: true,
-        })
-      }
-      return snapshot
-    }
-    default:
-      return snapshotFailure(path)
-  }
+function validate(input: unknown): UserDataValidationIssue[] {
+  return inspectAndSnapshot(input).issues
 }
 
 function normalize(input: unknown): JsonObject {
-  const issues = validate(input)
-  if (issues.some((issue) => issue.severity === 'error')) {
-    throw new UserDataValidationError(issues)
+  const inspection = inspectAndSnapshot(input)
+  if (
+    inspection.snapshot === NO_SNAPSHOT ||
+    inspection.issues.some((issue) => issue.severity === 'error')
+  ) {
+    throw new UserDataValidationError(inspection.issues)
   }
 
-  const safeSnapshot = createSafeSnapshot(input, '$')
-  const serialized = JSON.stringify(safeSnapshot)
-  if (serialized === undefined) {
-    return snapshotFailure('$')
-  }
+  const serialized = JSON.stringify(inspection.snapshot)
   const normalized = JSON.parse(serialized) as unknown
   return normalized as JsonObject
 }
