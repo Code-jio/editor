@@ -36,6 +36,25 @@ export interface ModelLoadQueueOptions {
   readonly initialWorkspaceGeneration?: number
 }
 
+export type QueueCleanupStage =
+  | 'append-rollback'
+  | 'remove'
+  | 'cancel-pending'
+  | 'workspace-reset'
+  | 'dispose'
+  | 'terminal-success'
+  | 'terminal-cancel'
+  | 'retain-retryable'
+
+export interface QueueCleanupDiagnostic {
+  readonly code: 'RESOURCE_RELEASE_FAILED'
+  readonly stage: QueueCleanupStage
+  readonly bundleId: LoadQueueItem['bundleId']
+  readonly queueItemId: QueueItemId
+  readonly resourcePath: string
+  readonly technicalMessage: string
+}
+
 interface InternalQueueItem extends LoadQueueItem {
   referenceHeld: boolean
   cancelRequested: boolean
@@ -143,7 +162,11 @@ function getTechnicalMessage(error: unknown): string {
   try {
     return JSON.stringify(error) ?? String(error)
   } catch {
-    return String(error)
+    try {
+      return String(error)
+    } catch {
+      return 'Unknown cleanup error'
+    }
   }
 }
 
@@ -186,6 +209,9 @@ export class ModelLoadQueue {
   readonly #queueItemIdFactory: () => QueueItemId
   readonly #listeners = new Set<QueueListener>()
   readonly #issuedQueueItemIds = new Set<QueueItemId>()
+  readonly #pendingReleases =
+    new Map<QueueItemId, InternalQueueItem>()
+  readonly #cleanupDiagnostics: QueueCleanupDiagnostic[] = []
   #items: InternalQueueItem[] = []
   #workspaceGeneration: number
   #nextStableOrder = 0
@@ -234,15 +260,15 @@ export class ModelLoadQueue {
       })
     }
 
-    const retained: InternalQueueItem[] = []
+    const possiblyRetained: InternalQueueItem[] = []
     try {
       for (const item of candidates) {
+        item.referenceHeld = true
+        possiblyRetained.push(item)
         const registeredBundle = this.#registry.retain(
           item.bundleId,
           item.queueItemId,
         )
-        item.referenceHeld = true
-        retained.push(item)
 
         if (registeredBundle !== bundle) {
           throw new Error(
@@ -251,9 +277,26 @@ export class ModelLoadQueue {
         }
       }
     } catch (error) {
-      for (const item of retained) {
-        this.#releaseReference(item)
+      const cleanupErrors: unknown[] = []
+
+      for (const item of possiblyRetained) {
+        const cleanupError = this.#releaseReference(
+          item,
+          'append-rollback',
+        )
+        if (cleanupError !== null) {
+          cleanupErrors.push(cleanupError)
+        }
       }
+
+      if (cleanupErrors.length > 0) {
+        throw new AggregateError(
+          [error, ...cleanupErrors],
+          'Appending the model batch failed and cleanup was incomplete.',
+          { cause: error },
+        )
+      }
+
       throw error
     }
 
@@ -314,7 +357,7 @@ export class ModelLoadQueue {
     }
 
     this.#items.splice(itemIndex, 1)
-    this.#releaseReference(item)
+    this.#releaseReference(item, 'remove')
     this.#emitItemUpdated(item)
     this.#emitIdleIfAppropriate()
   }
@@ -338,7 +381,7 @@ export class ModelLoadQueue {
       item.phase = 'finished'
       item.progress = null
       item.error = null
-      this.#releaseReference(item)
+      this.#releaseReference(item, 'cancel-pending')
       this.#emitItemUpdated(item)
     }
 
@@ -369,7 +412,7 @@ export class ModelLoadQueue {
         item.progress = null
         item.error = null
       }
-      this.#releaseReference(item)
+      this.#releaseReference(item, 'workspace-reset')
     }
 
     this.#items = activeItem === null ? [] : [activeItem]
@@ -383,6 +426,14 @@ export class ModelLoadQueue {
 
   getSnapshot(): readonly Readonly<LoadQueueItem>[] {
     return Object.freeze(this.#items.map(copyQueueItem))
+  }
+
+  getDiagnostics(): readonly QueueCleanupDiagnostic[] {
+    return Object.freeze(
+      this.#cleanupDiagnostics.map((diagnostic) =>
+        Object.freeze({ ...diagnostic }),
+      ),
+    )
   }
 
   subscribe(listener: QueueListener): () => void {
@@ -404,11 +455,14 @@ export class ModelLoadQueue {
   }
 
   dispose(): void {
-    if (this.#disposed) {
+    const wasDisposed = this.#disposed
+    this.#disposed = true
+    const pendingAttempted = this.#retryPendingReleases('dispose')
+
+    if (wasDisposed) {
       return
     }
 
-    this.#disposed = true
     this.#workspaceGeneration += 1
     const activeItem = this.#activeItem
 
@@ -418,10 +472,13 @@ export class ModelLoadQueue {
     }
 
     for (const item of this.#items) {
-      if (item === activeItem) {
+      if (
+        item === activeItem
+        || pendingAttempted.has(item.queueItemId)
+      ) {
         continue
       }
-      this.#releaseReference(item)
+      this.#releaseReference(item, 'dispose')
     }
 
     this.#items = activeItem === null ? [] : [activeItem]
@@ -553,7 +610,7 @@ export class ModelLoadQueue {
       item.progress = null
       item.error = null
       item.activeOperationId = null
-      this.#releaseReference(item)
+      this.#releaseReference(item, 'terminal-cancel')
       this.#emitItemUpdated(item)
       return
     }
@@ -574,7 +631,7 @@ export class ModelLoadQueue {
     item.progress = 1
     item.error = null
     item.activeOperationId = null
-    this.#releaseReference(item)
+    this.#releaseReference(item, 'terminal-success')
     this.#emitItemUpdated(item)
   }
 
@@ -623,23 +680,91 @@ export class ModelLoadQueue {
       return
     }
 
-    this.#registry.releaseReference(
-      item.bundleId,
-      item.queueItemId,
-      { retryable: true },
-    )
+    try {
+      this.#registry.releaseReference(
+        item.bundleId,
+        item.queueItemId,
+        { retryable: true },
+      )
+    } catch (error) {
+      this.#recordCleanupFailure(
+        item,
+        'retain-retryable',
+        error,
+      )
+    }
   }
 
-  #releaseReference(item: InternalQueueItem): void {
+  #releaseReference(
+    item: InternalQueueItem,
+    stage: QueueCleanupStage,
+  ): unknown | null {
     if (!item.referenceHeld) {
-      return
+      this.#pendingReleases.delete(item.queueItemId)
+      return null
     }
 
-    item.referenceHeld = false
-    this.#registry.releaseReference(
-      item.bundleId,
-      item.queueItemId,
+    try {
+      this.#registry.releaseReference(
+        item.bundleId,
+        item.queueItemId,
+      )
+      item.referenceHeld = false
+      this.#pendingReleases.delete(item.queueItemId)
+      return null
+    } catch (error) {
+      this.#pendingReleases.set(item.queueItemId, item)
+      this.#recordCleanupFailure(item, stage, error)
+      return error
+    }
+  }
+
+  #retryPendingReleases(
+    stage: QueueCleanupStage,
+  ): ReadonlySet<QueueItemId> {
+    const attempted = new Set<QueueItemId>()
+
+    for (const item of [...this.#pendingReleases.values()]) {
+      attempted.add(item.queueItemId)
+      this.#releaseReference(item, stage)
+    }
+
+    return attempted
+  }
+
+  #recordCleanupFailure(
+    item: InternalQueueItem,
+    stage: QueueCleanupStage,
+    error: unknown,
+  ): void {
+    const technicalMessage = getTechnicalMessage(error)
+    const diagnostic: QueueCleanupDiagnostic = Object.freeze({
+      code: 'RESOURCE_RELEASE_FAILED',
+      stage,
+      bundleId: item.bundleId,
+      queueItemId: item.queueItemId,
+      resourcePath: item.mainFile.virtualPath,
+      technicalMessage,
+    })
+    this.#cleanupDiagnostics.push(diagnostic)
+
+    const warningMessage =
+      `Local resources could not be released during ${stage}: `
+      + technicalMessage
+    const alreadyReported = item.warnings.some(
+      (warning) =>
+        warning.code === diagnostic.code
+        && warning.message === warningMessage,
     )
+
+    if (!alreadyReported) {
+      item.warnings.push({
+        code: diagnostic.code,
+        message: warningMessage,
+        queueItemId: item.queueItemId,
+        resourcePath: item.mainFile.virtualPath,
+      })
+    }
   }
 
   #emitItemUpdated(item: LoadQueueItem): void {
