@@ -75,6 +75,14 @@ async function createHarness(
   sources: readonly FixtureSource[],
   mainPath: string,
 ): Promise<ImportHarness> {
+  const files = await Promise.all(sources.map(fixtureFile))
+  return createHarnessFromFiles(files, mainPath)
+}
+
+function createHarnessFromFiles(
+  files: readonly File[],
+  mainPath: string,
+): ImportHarness {
   const createdUrls: string[] = []
   const revokedUrls: string[] = []
   const objectUrls: ObjectUrlPort = {
@@ -88,7 +96,6 @@ async function createHarness(
       URL.revokeObjectURL(url)
     },
   }
-  const files = await Promise.all(sources.map(fixtureFile))
   const bundle = createResourceBundle({
     batchId: 'batch-fixture' as BatchId,
     bundleId: `bundle-${mainPath}` as ResourceBundleId,
@@ -117,6 +124,28 @@ async function createHarness(
   }
   activeHarnesses.push(harness)
   return harness
+}
+
+async function corruptedEmbeddedImageGlb(): Promise<File> {
+  const response = await fetch(triangleGlbUrl)
+  const bytes = new Uint8Array(await response.arrayBuffer())
+  const pngSignature = [137, 80, 78, 71, 13, 10, 26, 10]
+  const signatureIndex = bytes.findIndex((value, start) =>
+    pngSignature.every(
+      (expected, offset) => bytes[start + offset] === expected,
+    ),
+  )
+  if (signatureIndex === -1) {
+    throw new Error('The GLB fixture does not contain an embedded PNG.')
+  }
+  bytes[signatureIndex] = 0
+
+  const file = new File([bytes], 'embedded-image-failure.glb')
+  Object.defineProperty(file, 'webkitRelativePath', {
+    configurable: true,
+    value: 'embedded-image-failure.glb',
+  })
+  return file
 }
 
 function queueItem(mainFile: FileDescriptorDto): LoadQueueItem {
@@ -576,19 +605,144 @@ describe('ModelImportService production adapters', () => {
     }
   })
 
+  it('forces a declared Blob URI through the attempt even when an unrelated task creates it during the capture window', async () => {
+    const foreignUrl = 'blob:https://model-editor.invalid/foreign'
+    const foreignBlob = new Blob([new Uint8Array(12)])
+    const gltfFile = new File(
+      [
+        JSON.stringify({
+          asset: { version: '2.0' },
+          buffers: [{ uri: foreignUrl, byteLength: 12 }],
+          bufferViews: [{ buffer: 0, byteLength: 12 }],
+          accessors: [
+            {
+              bufferView: 0,
+              componentType: 5126,
+              count: 1,
+              type: 'VEC3',
+            },
+          ],
+          meshes: [
+            { primitives: [{ attributes: { POSITION: 0 } }] },
+          ],
+          nodes: [{ mesh: 0 }],
+          scenes: [{ nodes: [0] }],
+          scene: 0,
+        }),
+      ],
+      'declared-foreign.gltf',
+    )
+    Object.defineProperty(gltfFile, 'webkitRelativePath', {
+      configurable: true,
+      value: 'declared-foreign.gltf',
+    })
+    const harness = createHarnessFromFiles(
+      [gltfFile],
+      'declared-foreign.gltf',
+    )
+    const nativeCreateObjectUrl = URL.createObjectURL
+    const createObjectUrl = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockImplementation((blob) =>
+        blob === foreignBlob
+          ? foreignUrl
+          : nativeCreateObjectUrl.call(URL, blob),
+      )
+    const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL')
+    const visibleCreateObjectUrl = URL.createObjectURL
+    let foreignCreated: string | undefined
+
+    const service = new ModelImportService({
+      loadingManagerFactory: () => {
+        const manager = new THREE.LoadingManager()
+        const resolveUrl = manager.resolveURL.bind(manager)
+        manager.resolveURL = (url) => {
+          if (url === foreignUrl && foreignCreated === undefined) {
+            foreignCreated = URL.createObjectURL(foreignBlob)
+          }
+          return resolveUrl(url)
+        }
+        return manager
+      },
+    })
+
+    await expect(
+      service.import(
+        harness.item,
+        harness.attempt,
+        context(harness.phases),
+      ),
+    ).rejects.toMatchObject({
+      code: 'REMOTE_DEPENDENCY_BLOCKED',
+      resourcePath: foreignUrl,
+    })
+    expect(foreignCreated).toBe(foreignUrl)
+    expect(createObjectUrl).toHaveBeenCalledWith(foreignBlob)
+    expect(revokeObjectUrl).not.toHaveBeenCalledWith(foreignUrl)
+    expect(URL.createObjectURL).toBe(visibleCreateObjectUrl)
+  })
+
+  it('revokes a consumed loader-owned Blob URL and restores global ports when embedded image decoding fails', async () => {
+    const file = await corruptedEmbeddedImageGlb()
+    const harness = createHarnessFromFiles(
+      [file],
+      'embedded-image-failure.glb',
+    )
+    const createObjectUrl = vi.spyOn(URL, 'createObjectURL')
+    const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL')
+    const visibleCreateObjectUrl = URL.createObjectURL
+    const visibleRevokeObjectUrl = URL.revokeObjectURL
+
+    await expect(
+      new ModelImportService().import(
+        harness.item,
+        harness.attempt,
+        context(harness.phases),
+      ),
+    ).rejects.toMatchObject({ code: 'MODEL_PARSE_FAILED' })
+
+    const loaderOwnedUrl = createObjectUrl.mock.results[0]?.value as
+      | string
+      | undefined
+    expect(loaderOwnedUrl).toMatch(/^blob:/u)
+    expect(revokeObjectUrl).toHaveBeenCalledWith(loaderOwnedUrl)
+    expect(URL.createObjectURL).toBe(visibleCreateObjectUrl)
+    expect(URL.revokeObjectURL).toBe(visibleRevokeObjectUrl)
+  })
+
   it('disposes collected resources exactly once when unified post-processing fails', async () => {
-    const geometry = new THREE.BufferGeometry()
-    const material = new THREE.MeshBasicMaterial()
-    const disposeGeometry = vi.spyOn(geometry, 'dispose')
-    const disposeMaterial = vi.spyOn(material, 'dispose')
-    const mesh = new THREE.Mesh(geometry, material)
-    vi.spyOn(geometry, 'getAttribute').mockImplementation(() => {
+    const failingGeometry = new THREE.BufferGeometry()
+    const failingMaterial = new THREE.MeshBasicMaterial()
+    const siblingGeometry = new THREE.BufferGeometry()
+    const siblingMaterial = new THREE.MeshBasicMaterial()
+    const disposeFailingGeometry = vi.spyOn(
+      failingGeometry,
+      'dispose',
+    )
+    const disposeFailingMaterial = vi.spyOn(
+      failingMaterial,
+      'dispose',
+    )
+    const disposeSiblingGeometry = vi.spyOn(
+      siblingGeometry,
+      'dispose',
+    )
+    const disposeSiblingMaterial = vi.spyOn(
+      siblingMaterial,
+      'dispose',
+    )
+    const root = new THREE.Group()
+    root.add(
+      new THREE.Mesh(failingGeometry, failingMaterial),
+      new THREE.Mesh(siblingGeometry, siblingMaterial),
+    )
+    vi.spyOn(failingGeometry, 'getAttribute').mockImplementation(() => {
       throw new Error('statistics failed')
     })
     const adapter: ModelImportAdapter = {
       formats: ['glb'],
       parse: async () => ({
-        root: mesh,
+        root,
         animations: [],
         warnings: [],
       }),
@@ -605,6 +759,55 @@ describe('ModelImportService production adapters', () => {
       displayName: 'postprocess.glb',
       virtualPath: 'postprocess.glb',
       normalizedPath: 'postprocess.glb',
+      extension: 'glb',
+      byteLength: 0,
+    } as FileDescriptorDto
+
+    await expect(
+      new ModelImportService({ adapters: [adapter] }).import(
+        queueItem(mainFile),
+        attempt,
+        context([]),
+      ),
+    ).rejects.toMatchObject({ code: 'MODEL_PARSE_FAILED' })
+    expect(disposeFailingGeometry).toHaveBeenCalledTimes(1)
+    expect(disposeFailingMaterial).toHaveBeenCalledTimes(1)
+    expect(disposeSiblingGeometry).toHaveBeenCalledTimes(1)
+    expect(disposeSiblingMaterial).toHaveBeenCalledTimes(1)
+  })
+
+  it('disposes the complete parsed root when late manager activity fails', async () => {
+    const geometry = new THREE.BufferGeometry()
+    const material = new THREE.MeshBasicMaterial()
+    const disposeGeometry = vi.spyOn(geometry, 'dispose')
+    const disposeMaterial = vi.spyOn(material, 'dispose')
+    const adapter: ModelImportAdapter = {
+      formats: ['glb'],
+      async parse({ manager }) {
+        manager.itemStart('blob:late-image')
+        setTimeout(() => {
+          manager.itemError('blob:late-image')
+          manager.itemEnd('blob:late-image')
+        }, 0)
+        return {
+          root: new THREE.Mesh(geometry, material),
+          animations: [],
+          warnings: [],
+        }
+      },
+    }
+    const attempt: ResourceAttempt = {
+      readMainAsArrayBuffer: async () => new ArrayBuffer(0),
+      readMainAsText: async () => '',
+      resolve: (url) => url,
+      listResolutionWarnings: () => [],
+      dispose: () => undefined,
+    }
+    const mainFile: FileDescriptorDto = {
+      resourceFileId: 'resource-late-failure',
+      displayName: 'late-failure.glb',
+      virtualPath: 'late-failure.glb',
+      normalizedPath: 'late-failure.glb',
       extension: 'glb',
       byteLength: 0,
     } as FileDescriptorDto
