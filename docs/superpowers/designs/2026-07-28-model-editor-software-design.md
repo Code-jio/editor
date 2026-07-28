@@ -159,7 +159,7 @@ type JsonObject = { [key: string]: JsonValue }
 真实模型记录只存在于 `EditorEngine`：
 
 ```ts
-interface ModelRecord {
+interface ModelView {
   modelId: ModelId
   instanceOrdinal: number
   source: ModelSource
@@ -167,9 +167,12 @@ interface ModelRecord {
   animations: THREE.AnimationClip[]
   statistics: ModelStatistics
   warnings: EditorWarning[]
-  resourceLease: ModelResourceLease
   contentRevision: number
   exportedRevision: number
+}
+
+interface ModelRecord extends ModelView {
+  resourceLease: ModelResourceLease
 }
 
 interface ModelSource {
@@ -189,6 +192,11 @@ interface ModelStatistics {
   animationCount: number
 }
 ```
+
+`ModelRecord` 是 Engine 私有所有权记录，`resourceLease` 不得通过公共查询返回。
+`getModel()` 和 `listModels()` 每次返回新的 `ModelView`：复制 `source`、`statistics`、
+动画数组和警告数组及警告项；`root` 保留真实对象引用，供导出与只读场景服务使用。
+调用方修改视图快照不得改变 Engine 内部记录。
 
 修改状态使用版本号而不是单独布尔值：
 
@@ -423,8 +431,8 @@ interface DownloadPort {
 | 状态 | 唯一所有者 | 对外表现 |
 | --- | --- | --- |
 | Three.js Scene、Camera、Renderer | `EditorEngine` | 方法和事件 |
-| 真实 `Object3D`、动画、资源租约 | `EditorEngine` | UUID / ModelId 查询 |
-| UUID 到对象、UUID 到模型索引 | `EditorEngine` | 只读查询 |
+| 真实 `Object3D`、动画、资源租约 | `EditorEngine` | 无租约的 `ModelView` 快照 |
+| 对象身份、UUID 到对象、UUID 到模型索引 | `EditorEngine` | UUID / ModelId 只读查询 |
 | 加载顺序和队列项状态 | `ModelLoadQueue` | 队列快照 |
 | 批次 `File` 和路径索引 | `ResourceBundleRegistry` | 尝试级解析器 |
 | 当前选择 UUID | `EditorSession`，镜像到 Store | 组件 DTO |
@@ -442,8 +450,8 @@ Three.js 对象不进入深度响应式系统。`EditorSession` 实例使用 `ma
 职责：
 
 - 初始化和销毁 Scene、Camera、Renderer、OrbitControls；
-- 注册、移除和查询 `ModelRecord`；
-- 维护对象与模型归属索引；
+- 注册和移除私有 `ModelRecord`，查询时只返回 `ModelView` 快照；
+- 维护对象身份、UUID 与模型归属索引；
 - 执行射线拾取、选择高亮、适配视角和按需渲染；
 - 生成场景树和统计所需的只读快照；
 - 协调模型资源注册与释放。
@@ -451,6 +459,10 @@ Three.js 对象不进入深度响应式系统。`EditorSession` 实例使用 `ma
 公开契约：
 
 ```ts
+interface EditorEngineOptions {
+  diagnosticReporter?: (error: unknown) => void
+}
+
 interface EditorEngine {
   mount(container: HTMLElement): void
   resize(width: number, height: number): void
@@ -458,9 +470,10 @@ interface EditorEngine {
   removeModel(modelId: ModelId): void
   clearModels(): void
   getObject(uuid: ObjectUuid): THREE.Object3D | undefined
-  getModel(modelId: ModelId): ModelRecord | undefined
+  getModel(modelId: ModelId): ModelView | undefined
   getOwningModelId(uuid: ObjectUuid): ModelId | undefined
   listModelIds(): readonly ModelId[]
+  listModels(): readonly ModelView[]
   updateUserData(
     uuid: ObjectUuid,
     value: JsonObject,
@@ -482,14 +495,28 @@ interface EditorEngine {
 Map<ModelId, ModelRecord>
 Map<ObjectUuid, THREE.Object3D>
 Map<ObjectUuid, ModelId>
+WeakMap<THREE.Object3D, ModelId>
 ```
 
 `updateUserData()` 是写回模型元数据和增加内容版本的唯一入口；
 `markExported()` 只在当前内容版本与导出快照一致时更新导出版本。组件和 Store
 不得绕过这两个方法修改模型记录。
 
-注册模型时一次遍历建立索引；移除时使用同一根节点遍历删除。发现同一工作区 UUID
-冲突时重新生成冲突对象及其后代的运行时 UUID，并记录诊断警告。
+注册模型时使用显式栈迭代遍历建立准备快照，禁止递归依赖。遍历首先按对象身份拒绝
+重复根、已归属子对象、重叠子图、内部重复引用和循环，然后才允许修改 UUID、场景
+和资源租约；10,000 层深链不得因调用栈溢出失败。发现不同对象具有同一工作区 UUID
+时，重新生成冲突对象及其后代的运行时 UUID，并记录诊断警告。移除模型时同步删除
+UUID 索引和 `WeakMap` 身份所有权，使对象可在资源语义允许时重新注册。
+
+`registerModel()` 在 `ResourceRegistry.acquire()` 前读取并复制所有用户可控的记录
+字段；取得租约后只执行基于本地快照的内建提交。事件监听器和渲染调度器属于提交后
+观察者：它们的异常不能让已提交的注册或移除表现为失败。异常交给注入的
+`diagnosticReporter`；默认使用可用的 `globalThis.reportError`，reporter 自身异常被
+隔离。渲染调度失败必须复位 queued/frame 状态，允许后续调度继续尝试。
+
+Engine、SelectionController 和 ResourceRegistry 共用清理聚合器。单个析构错误按
+原对象抛出；多个错误以扁平 `AggregateError` 抛出，保留每个原始错误，同时继续
+完成剩余对象、索引、DOM、监听器和资源清理。
 
 ### 7.2 `SelectionController`
 
@@ -761,8 +788,8 @@ interface ExportPreflightResult {
 }
 
 interface ExportModelSource {
-  listModels(): readonly Readonly<ModelRecord>[]
-  getModel(modelId: ModelId): Readonly<ModelRecord> | undefined
+  listModels(): readonly ModelView[]
+  getModel(modelId: ModelId): ModelView | undefined
 }
 ```
 
@@ -889,7 +916,9 @@ sequenceDiagram
 ```
 
 提交点只有一个：`EditorEngine.registerModel()`。在此之前的对象不可被树、视口或
-导出服务观察到。
+导出服务观察到。对象身份验证、记录字段快照、UUID 冲突计划和场景索引准备均在
+资源所有权转移前完成；一旦取得租约，后续公共查询可以找到对应 `ModelView`，提交后
+诊断异常不会撤销模型或把租约遗留在不可查询状态。
 
 ### 8.2 清空时处理迟到结果
 

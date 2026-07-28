@@ -1,8 +1,11 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 
+import { runCleanupActions } from '@/editor/cleanup'
 import {
+  createSafeDiagnosticReporter,
   EngineEventDispatcher,
+  type EngineDiagnosticReporter,
   type EngineEventListener,
 } from '@/editor/events'
 import { ResourceRegistry } from '@/editor/ResourceRegistry'
@@ -15,6 +18,7 @@ import type {
   ImportedModel,
   ModelId,
   ModelRecord,
+  ModelView,
   ObjectUuid,
   UserDataUpdateResult,
 } from '@/types/editor'
@@ -55,6 +59,7 @@ export interface EditorEngineOptions {
   devicePixelRatio?: () => number
   scheduleRender?: (callback: FrameRequestCallback) => number
   cancelRender?: (id: number) => void
+  diagnosticReporter?: EngineDiagnosticReporter
 }
 
 function createDefaultRenderer(): RendererPort {
@@ -110,19 +115,53 @@ interface PreparedModelIndexes {
   readonly warnings: readonly EditorWarning[]
 }
 
-function runCleanupActions(actions: readonly (() => void)[]): void {
-  let firstError: unknown
-
-  for (const action of actions) {
-    try {
-      action()
-    } catch (error: unknown) {
-      firstError ??= error
-    }
+function copyModelSource(
+  source: ImportedModel['source'],
+): ImportedModel['source'] {
+  return {
+    batchId: source.batchId,
+    fileName: source.fileName,
+    virtualPath: source.virtualPath,
+    format: source.format,
+    byteLength: source.byteLength,
   }
+}
 
-  if (firstError !== undefined) {
-    throw firstError
+function copyModelStatistics(
+  statistics: ImportedModel['statistics'],
+): ImportedModel['statistics'] {
+  return {
+    nodeCount: statistics.nodeCount,
+    meshCount: statistics.meshCount,
+    triangleCount: statistics.triangleCount,
+    materialCount: statistics.materialCount,
+    textureCount: statistics.textureCount,
+    animationCount: statistics.animationCount,
+  }
+}
+
+function copyWarning(warning: EditorWarning): EditorWarning {
+  return {
+    code: warning.code,
+    message: warning.message,
+    modelId: warning.modelId,
+    objectUuid: warning.objectUuid,
+    queueItemId: warning.queueItemId,
+    resourcePath: warning.resourcePath,
+  }
+}
+
+function toModelView(record: ModelRecord): ModelView {
+  return {
+    modelId: record.modelId,
+    instanceOrdinal: record.instanceOrdinal,
+    source: copyModelSource(record.source),
+    root: record.root,
+    animations: [...record.animations],
+    statistics: copyModelStatistics(record.statistics),
+    warnings: record.warnings.map(copyWarning),
+    contentRevision: record.contentRevision,
+    exportedRevision: record.exportedRevision,
   }
 }
 
@@ -134,8 +173,10 @@ export class EditorEngine {
   private readonly models = new Map<ModelId, ModelRecord>()
   private readonly objects = new Map<ObjectUuid, THREE.Object3D>()
   private readonly objectModels = new Map<ObjectUuid, ModelId>()
-  private readonly events = new EngineEventDispatcher()
+  private readonly events: EngineEventDispatcher
   private readonly resources = new ResourceRegistry()
+  private readonly objectOwners = new WeakMap<THREE.Object3D, ModelId>()
+  private readonly reportDiagnostic: EngineDiagnosticReporter
   private readonly selection: SelectionController
   private readonly rendererFactory: () => RendererPort
   private readonly controlsFactory: (
@@ -168,6 +209,10 @@ export class EditorEngine {
   }
 
   constructor(options: EditorEngineOptions = {}) {
+    this.reportDiagnostic = createSafeDiagnosticReporter(
+      options.diagnosticReporter,
+    )
+    this.events = new EngineEventDispatcher(this.reportDiagnostic)
     this.rendererFactory = options.rendererFactory ?? createDefaultRenderer
     this.controlsFactory = options.controlsFactory ?? createDefaultControls
     this.devicePixelRatio =
@@ -249,16 +294,19 @@ export class EditorEngine {
 
     const instanceOrdinal = this.nextInstanceOrdinal
     const modelId = modelIdForOrdinal(instanceOrdinal)
-    const source = model.source
     const root = model.root
-    const statistics = model.statistics
     const resources = model.resources
+    const source = copyModelSource(model.source)
+    const statistics = copyModelStatistics(model.statistics)
     const animations = [...model.animations]
     const preparedIndexes = this.prepareModelObjectIndexes(
       root,
       modelId,
     )
-    const warnings = [...model.warnings, ...preparedIndexes.warnings]
+    const warnings = [
+      ...model.warnings.map(copyWarning),
+      ...preparedIndexes.warnings.map(copyWarning),
+    ]
     const recordSnapshot = {
       modelId,
       instanceOrdinal,
@@ -286,6 +334,7 @@ export class EditorEngine {
       for (const entry of preparedIndexes.entries) {
         this.objects.set(entry.uuid, entry.object)
         this.objectModels.set(entry.uuid, modelId)
+        this.objectOwners.set(entry.object, modelId)
       }
 
       resourceLease = this.resources.acquire(resources)
@@ -360,8 +409,9 @@ export class EditorEngine {
     return this.objects.get(uuid)
   }
 
-  getModel(modelId: ModelId): Readonly<ModelRecord> | undefined {
-    return this.models.get(modelId)
+  getModel(modelId: ModelId): ModelView | undefined {
+    const record = this.models.get(modelId)
+    return record === undefined ? undefined : toModelView(record)
   }
 
   getOwningModelId(uuid: ObjectUuid): ModelId | undefined {
@@ -372,8 +422,8 @@ export class EditorEngine {
     return [...this.models.keys()]
   }
 
-  listModels(): readonly Readonly<ModelRecord>[] {
-    return [...this.models.values()]
+  listModels(): readonly ModelView[] {
+    return [...this.models.values()].map(toModelView)
   }
 
   updateUserData(
@@ -454,19 +504,25 @@ export class EditorEngine {
     }
 
     this.renderQueued = true
-    const requestId = this.scheduleRender(() => {
+    try {
+      const requestId = this.scheduleRender(() => {
+        this.frameRequestId = undefined
+        this.renderQueued = false
+        if (this.disposed || this.renderer === undefined) {
+          return
+        }
+
+        this.selection.update()
+        this.scene.updateMatrixWorld(true)
+        this.renderer.render(this.scene, this.camera)
+      })
+      if (this.renderQueued) {
+        this.frameRequestId = requestId
+      }
+    } catch (error: unknown) {
       this.frameRequestId = undefined
       this.renderQueued = false
-      if (this.disposed || this.renderer === undefined) {
-        return
-      }
-
-      this.selection.update()
-      this.scene.updateMatrixWorld(true)
-      this.renderer.render(this.scene, this.camera)
-    })
-    if (this.renderQueued) {
-      this.frameRequestId = requestId
+      this.reportDiagnostic(error)
     }
   }
 
@@ -538,11 +594,31 @@ export class EditorEngine {
     const reservedUuids = new Set<string>(this.objects.keys())
     const entries: PreparedObjectIndex[] = []
     const warnings: EditorWarning[] = []
+    const visited = new Set<THREE.Object3D>()
+    const pending: Array<{
+      object: THREE.Object3D
+      regenerateWithAncestor: boolean
+    }> = [{ object: root, regenerateWithAncestor: false }]
 
-    const visit = (
-      object: THREE.Object3D,
-      regenerateWithAncestor: boolean,
-    ): void => {
+    while (pending.length > 0) {
+      const current = pending.pop()
+      if (current === undefined) {
+        break
+      }
+      const { object, regenerateWithAncestor } = current
+      if (visited.has(object)) {
+        throw new Error(
+          'Model graph contains a duplicate, cycle, or repeated object identity.',
+        )
+      }
+      const ownerModelId = this.objectOwners.get(object)
+      if (ownerModelId !== undefined) {
+        throw new Error(
+          `Object identity is already owned by model ${ownerModelId}.`,
+        )
+      }
+      visited.add(object)
+
       const previousUuid = object.uuid
       const hasConflict =
         !regenerateWithAncestor && reservedUuids.has(previousUuid)
@@ -574,12 +650,18 @@ export class EditorEngine {
         uuid: brandedUuid,
       })
 
-      for (const child of object.children) {
-        visit(child, regenerate)
+      const children = [...object.children]
+      for (let index = children.length - 1; index >= 0; index -= 1) {
+        const child = children[index]
+        if (child !== undefined) {
+          pending.push({
+            object: child,
+            regenerateWithAncestor: regenerate,
+          })
+        }
       }
     }
 
-    visit(root, false)
     return { entries, warnings }
   }
 
@@ -595,6 +677,9 @@ export class EditorEngine {
         this.objects.delete(entry.uuid)
         this.objectModels.delete(entry.uuid)
       }
+      if (this.objectOwners.get(entry.object) === modelId) {
+        this.objectOwners.delete(entry.object)
+      }
     }
   }
 
@@ -602,7 +687,14 @@ export class EditorEngine {
     for (const [uuid, ownerModelId] of this.objectModels) {
       if (ownerModelId === modelId) {
         this.objectModels.delete(uuid)
+        const object = this.objects.get(uuid)
         this.objects.delete(uuid)
+        if (
+          object !== undefined &&
+          this.objectOwners.get(object) === modelId
+        ) {
+          this.objectOwners.delete(object)
+        }
       }
     }
   }
