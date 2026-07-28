@@ -749,56 +749,142 @@ describe('ResourceBundle dependency resolution', () => {
     expect(() => bundle.createAttempt(mainFile)).toThrow(/released/i)
   })
 
-  it('releases every attempt and clears indexes when attempt disposal throws', () => {
+  it('uses trusted cleanup when public attempt disposal is overwritten', () => {
     const files = [
       createFile('model.gltf'),
       createFile('mesh.bin'),
     ]
     const { bundle, revokeObjectURL } = createHarness(files)
     const mainFile = bundle.listMainFiles()[0]!
+    const probeAttempt = bundle.createAttempt(mainFile)
+    const attemptPrototype = Object.getPrototypeOf(
+      probeAttempt,
+    ) as {
+      dispose(): void
+    }
+    probeAttempt.dispose()
+    const publicFailure = new Error(
+      'public attempt cleanup was overwritten',
+    )
+    const prototypeDispose = vi
+      .spyOn(attemptPrototype, 'dispose')
+      .mockImplementation(() => {
+        throw publicFailure
+      })
     const firstAttempt = bundle.createAttempt(mainFile)
     const secondAttempt = bundle.createAttempt(mainFile)
-    firstAttempt.resolve('mesh.bin')
-    secondAttempt.resolve('mesh.bin')
-    const firstDispose = firstAttempt.dispose.bind(firstAttempt)
-    const secondDispose = secondAttempt.dispose.bind(secondAttempt)
-    const firstFailure = new Error('first attempt cleanup failed')
-    const secondFailure = new Error('second attempt cleanup failed')
-    const firstDisposeSpy = vi
-      .spyOn(firstAttempt, 'dispose')
-      .mockImplementation(() => {
-        firstDispose()
-        throw firstFailure
-      })
-    const secondDisposeSpy = vi
-      .spyOn(secondAttempt, 'dispose')
-      .mockImplementation(() => {
-        secondDispose()
-        throw secondFailure
-      })
+    const firstUrl = firstAttempt.resolve('mesh.bin')
+    const secondUrl = secondAttempt.resolve('mesh.bin')
+    const instanceDispose = vi.fn(() => {
+        throw publicFailure
+    })
+    Object.defineProperty(firstAttempt, 'dispose', {
+      configurable: true,
+      value: instanceDispose,
+    })
 
-    let releaseError: unknown
     try {
-      bundle.release()
-    } catch (error) {
-      releaseError = error
+      expect(() => bundle.release()).not.toThrow()
+      expect(instanceDispose).not.toHaveBeenCalled()
+      expect(prototypeDispose).not.toHaveBeenCalled()
+      expect(revokeObjectURL).toHaveBeenCalledTimes(2)
+      expect(revokeObjectURL).toHaveBeenCalledWith(firstUrl)
+      expect(revokeObjectURL).toHaveBeenCalledWith(secondUrl)
+      expect(bundle.listMainFiles()).toEqual([])
+      expect(() => bundle.createAttempt(mainFile)).toThrow(/released/i)
+      expect(() => firstAttempt.readMainAsText()).toThrow(/disposed/i)
+      expect(() => secondAttempt.readMainAsText()).toThrow(/disposed/i)
+
+      expect(() => bundle.release()).not.toThrow()
+      expect(revokeObjectURL).toHaveBeenCalledTimes(2)
+    } finally {
+      prototypeDispose.mockRestore()
     }
+  })
 
-    expect(releaseError).toBeInstanceOf(AggregateError)
-    expect((releaseError as AggregateError).errors).toEqual([
-      firstFailure,
-      secondFailure,
-    ])
-    expect(firstDisposeSpy).toHaveBeenCalledTimes(1)
-    expect(secondDisposeSpy).toHaveBeenCalledTimes(1)
-    expect(revokeObjectURL).toHaveBeenCalledTimes(2)
-    expect(bundle.listMainFiles()).toEqual([])
-    expect(() => bundle.createAttempt(mainFile)).toThrow(/released/i)
+  it('keeps only failed trusted cleanup capabilities for release retry', () => {
+    const files = [
+      createFile('model.gltf'),
+      createFile('mesh.bin'),
+    ]
+    const trustedFailure = new Error('trusted cleanup failed')
+    const { bundle, revokeObjectURL } = createHarness(files)
+    const mainFile = bundle.listMainFiles()[0]!
+    const firstAttempt = bundle.createAttempt(mainFile)
+    const secondAttempt = bundle.createAttempt(mainFile)
+    const firstUrl = firstAttempt.resolve('mesh.bin')
+    const secondUrl = secondAttempt.resolve('mesh.bin')
+    const originalMapDelete = Map.prototype.delete
+    const originalSetDelete = Set.prototype.delete
+    let failFirstCleanup = true
+    const shouldFailCleanup = (key: unknown) => {
+      if (key !== firstAttempt || !failFirstCleanup) {
+        return false
+      }
+      failFirstCleanup = false
+      return true
+    }
+    const mapDelete = vi
+      .spyOn(Map.prototype, 'delete')
+      .mockImplementation(function (
+        this: Map<unknown, unknown>,
+        key: unknown,
+      ) {
+        if (shouldFailCleanup(key)) {
+          throw trustedFailure
+        }
+        return originalMapDelete.call(this, key)
+      })
+    const setDelete = vi
+      .spyOn(Set.prototype, 'delete')
+      .mockImplementation(function (
+        this: Set<unknown>,
+        key: unknown,
+      ) {
+        if (shouldFailCleanup(key)) {
+          throw trustedFailure
+        }
+        return originalSetDelete.call(this, key)
+      })
+    const countFirstCleanupDeletes = () =>
+      mapDelete.mock.calls.filter(([key]) => key === firstAttempt)
+        .length +
+      setDelete.mock.calls.filter(([key]) => key === firstAttempt)
+        .length
 
-    expect(() => bundle.release()).not.toThrow()
-    expect(firstDisposeSpy).toHaveBeenCalledTimes(1)
-    expect(secondDisposeSpy).toHaveBeenCalledTimes(1)
-    expect(revokeObjectURL).toHaveBeenCalledTimes(2)
+    try {
+      let releaseError: unknown
+      try {
+        bundle.release()
+      } catch (error) {
+        releaseError = error
+      }
+
+      expect(releaseError).toBeInstanceOf(AggregateError)
+      expect((releaseError as AggregateError).errors).toEqual([
+        trustedFailure,
+      ])
+      expect(revokeObjectURL).toHaveBeenCalledTimes(2)
+      expect(revokeObjectURL).toHaveBeenCalledWith(firstUrl)
+      expect(revokeObjectURL).toHaveBeenCalledWith(secondUrl)
+      expect(bundle.listMainFiles()).toEqual([mainFile])
+      expect(() => bundle.createAttempt(mainFile)).toThrow(/releas/i)
+      expect(() => firstAttempt.readMainAsText()).toThrow(/disposed/i)
+      expect(() => secondAttempt.readMainAsText()).toThrow(/disposed/i)
+      expect(countFirstCleanupDeletes()).toBe(1)
+
+      expect(() => bundle.release()).not.toThrow()
+      expect(countFirstCleanupDeletes()).toBe(2)
+      expect(revokeObjectURL).toHaveBeenCalledTimes(2)
+      expect(bundle.listMainFiles()).toEqual([])
+
+      expect(() => bundle.release()).not.toThrow()
+      expect(countFirstCleanupDeletes()).toBe(2)
+      expect(revokeObjectURL).toHaveBeenCalledTimes(2)
+    } finally {
+      mapDelete.mockRestore()
+      setDelete.mockRestore()
+    }
   })
 
   it('does not let a released bundle use an old queue-facing descriptor to read a File', () => {
@@ -952,6 +1038,39 @@ describe('ResourceBundleRegistry', () => {
     expect(revokeObjectURL).toHaveBeenCalledWith(objectUrl)
     expect(() => attempt.readMainAsText()).toThrow(/disposed/i)
     expect(() => attempt.resolve('mesh.bin')).toThrow(/disposed/i)
+  })
+
+  it('uses trusted attempt cleanup through final reference release', () => {
+    const { registry, revokeObjectURL } = createRegistry()
+    const result = registry.create([
+      createFile('model.gltf'),
+      createFile('mesh.bin'),
+    ])
+    if (!result.ok) {
+      throw new Error('Expected a supported bundle')
+    }
+    const { bundle } = result
+    registry.retain(bundle.bundleId, 'queue-1')
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+    const objectUrl = attempt.resolve('mesh.bin')
+    const publicDispose = vi
+      .spyOn(attempt, 'dispose')
+      .mockImplementation(() => {
+        throw new Error('public attempt cleanup was overwritten')
+      })
+
+    expect(() => {
+      registry.releaseReference(bundle.bundleId, 'queue-1')
+    }).not.toThrow()
+    expect(publicDispose).not.toHaveBeenCalled()
+    expect(registry.get(bundle.bundleId)).toBeUndefined()
+    expect(registry.getByBatchId(bundle.batchId)).toBeUndefined()
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURL).toHaveBeenCalledWith(objectUrl)
+    expect(() => attempt.readMainAsText()).toThrow(/disposed/i)
+
+    registry.releaseReference(bundle.bundleId, 'queue-1')
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1)
   })
 
   it('makes retain and release transitions idempotent', () => {
