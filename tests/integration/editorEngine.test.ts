@@ -9,6 +9,7 @@ import {
   type RaycasterPort,
   type RendererPort,
 } from '@/editor/EditorEngine'
+import { disposeCollectedModelResources } from '@/editor/ResourceRegistry'
 import type {
   BatchId,
   CollectedModelResources,
@@ -61,6 +62,7 @@ class TestRenderer implements RendererPort {
   readonly sizes: Array<readonly [number, number]> = []
   readonly renderedScenes: THREE.Scene[] = []
   disposeCount = 0
+  disposeError: Error | undefined
   private width = 0
   private height = 0
 
@@ -87,12 +89,16 @@ class TestRenderer implements RendererPort {
 
   dispose(): void {
     this.disposeCount += 1
+    if (this.disposeError !== undefined) {
+      throw this.disposeError
+    }
   }
 }
 
 class TestControls implements ControlsPort {
   readonly target = new THREE.Vector3()
   disposeCount = 0
+  disposeError: Error | undefined
   updateCount = 0
   private readonly changeListeners = new Set<() => void>()
 
@@ -115,6 +121,9 @@ class TestControls implements ControlsPort {
   dispose(): void {
     this.disposeCount += 1
     this.changeListeners.clear()
+    if (this.disposeError !== undefined) {
+      throw this.disposeError
+    }
   }
 
   dispatchChange(): void {
@@ -152,6 +161,20 @@ class RenderScheduler {
   }
 }
 
+function oneGeometryResource(): {
+  resources: CollectedModelResources
+  dispose: ReturnType<typeof vi.spyOn>
+} {
+  const geometry = new THREE.BufferGeometry()
+  return {
+    resources: {
+      ...emptyResources(),
+      geometries: new Set([geometry]),
+    },
+    dispose: vi.spyOn(geometry, 'dispose'),
+  }
+}
+
 function mountedEngine(options?: {
   devicePixelRatio?: number
   raycaster?: RaycasterPort
@@ -183,6 +206,148 @@ function mountedEngine(options?: {
 }
 
 describe('EditorEngine scene ownership and indexes', () => {
+  it('keeps caller ownership when record preparation fails', () => {
+    const { engine } = mountedEngine()
+    const root = new THREE.Group()
+    const tracked = oneGeometryResource()
+    const preparationError = new Error('animation preparation failed')
+    const animations = new Proxy([] as THREE.AnimationClip[], {
+      get(target, property, receiver) {
+        if (property === Symbol.iterator) {
+          return () => {
+            throw preparationError
+          }
+        }
+        return Reflect.get(target, property, receiver)
+      },
+    })
+    const model: ImportedModel = {
+      ...importedModel(root, 'prepare.glb', tracked.resources),
+      animations,
+    }
+
+    expect(() => engine.registerModel(model)).toThrow(preparationError)
+    expect(root.parent).toBeNull()
+    expect(engine.getObject(root.uuid as ObjectUuid)).toBeUndefined()
+    expect(engine.listModelIds()).toEqual([])
+    expect(tracked.dispose).not.toHaveBeenCalled()
+
+    disposeCollectedModelResources(tracked.resources)
+    expect(tracked.dispose).toHaveBeenCalledTimes(1)
+    engine.dispose()
+  })
+
+  it('rolls back partial index preparation without replacing its error', () => {
+    const { engine } = mountedEngine()
+    const root = new THREE.Group()
+    const child = new THREE.Group()
+    root.add(child)
+    const tracked = oneGeometryResource()
+    const preparationError = new Error('index preparation failed')
+    const cleanupError = new Error('index rollback cleanup failed')
+    const childrenDescriptor = Object.getOwnPropertyDescriptor(
+      child,
+      'children',
+    )
+    let childrenReads = 0
+    Object.defineProperty(child, 'children', {
+      configurable: true,
+      get() {
+        childrenReads += 1
+        throw childrenReads === 1 ? preparationError : cleanupError
+      },
+    })
+
+    let thrown: unknown
+    try {
+      engine.registerModel(importedModel(root, 'index.glb', tracked.resources))
+    } catch (error: unknown) {
+      thrown = error
+    } finally {
+      if (childrenDescriptor !== undefined) {
+        Object.defineProperty(child, 'children', childrenDescriptor)
+      }
+    }
+
+    expect(thrown).toBe(preparationError)
+    expect(root.parent).toBeNull()
+    expect(engine.getObject(root.uuid as ObjectUuid)).toBeUndefined()
+    expect(engine.getObject(child.uuid as ObjectUuid)).toBeUndefined()
+    expect(engine.listModelIds()).toEqual([])
+    expect(tracked.dispose).not.toHaveBeenCalled()
+
+    disposeCollectedModelResources(tracked.resources)
+    expect(tracked.dispose).toHaveBeenCalledTimes(1)
+    engine.dispose()
+  })
+
+  it('detaches a root after Three add fails and preserves the add error', () => {
+    const { engine } = mountedEngine()
+    const root = new THREE.Group()
+    const child = new THREE.Group()
+    root.add(child)
+    const tracked = oneGeometryResource()
+    const addError = new Error('model root add failed')
+    const rollbackError = new Error('model root detach failed')
+    const failAdd = (): void => {
+      throw addError
+    }
+    const failRemoval = (): void => {
+      throw rollbackError
+    }
+    root.addEventListener('added', failAdd)
+    root.addEventListener('removed', failRemoval)
+
+    let thrown: unknown
+    try {
+      engine.registerModel(importedModel(root, 'add.glb', tracked.resources))
+    } catch (error: unknown) {
+      thrown = error
+    } finally {
+      root.removeEventListener('added', failAdd)
+      root.removeEventListener('removed', failRemoval)
+    }
+
+    expect(thrown).toBe(addError)
+    expect(root.parent).toBeNull()
+    expect(engine.getObject(root.uuid as ObjectUuid)).toBeUndefined()
+    expect(engine.getObject(child.uuid as ObjectUuid)).toBeUndefined()
+    expect(engine.listModelIds()).toEqual([])
+    expect(tracked.dispose).not.toHaveBeenCalled()
+
+    disposeCollectedModelResources(tracked.resources)
+    expect(tracked.dispose).toHaveBeenCalledTimes(1)
+    engine.dispose()
+  })
+
+  it('isolates event listeners from each other and committed mutations', () => {
+    const { engine } = mountedEngine()
+    const received: EngineEvent[] = []
+    engine.subscribe(() => {
+      throw new Error('listener failed')
+    })
+    engine.subscribe((event) => received.push(event))
+    const root = new THREE.Group()
+
+    let returnedModelId: ModelId | undefined
+    let thrown: unknown
+    try {
+      returnedModelId = engine.registerModel(
+        importedModel(root, 'events.glb'),
+      )
+    } catch (error: unknown) {
+      thrown = error
+    }
+
+    expect(thrown).toBeUndefined()
+    expect(returnedModelId).toBeDefined()
+    expect(engine.listModelIds()).toEqual([returnedModelId])
+    expect(received).toEqual([
+      { type: 'model-added', modelId: returnedModelId },
+    ])
+    engine.dispose()
+  })
+
   it('registers real Three objects with Engine-assigned ids and ordinals', () => {
     const { engine, renderer, scheduler } = mountedEngine()
     const events: EngineEvent[] = []
@@ -326,6 +491,91 @@ describe('EditorEngine scene ownership and indexes', () => {
     expect(disposeGeometry).toHaveBeenCalledTimes(1)
 
     engine.dispose()
+  })
+
+  it('finishes removing a selected model when helper cleanup fails', () => {
+    const { engine, renderer } = mountedEngine()
+    const rootGeometry = new THREE.BoxGeometry()
+    const root = new THREE.Mesh(
+      rootGeometry,
+      new THREE.MeshBasicMaterial(),
+    )
+    const disposeRootGeometry = vi.spyOn(rootGeometry, 'dispose')
+    const modelId = engine.registerModel(
+      importedModel(root, 'selected.glb', {
+        ...emptyResources(),
+        geometries: new Set([rootGeometry]),
+      }),
+    )
+    engine.setSelection(root.uuid as ObjectUuid)
+    const helper = renderer.renderedScenes
+      .at(-1)
+      ?.getObjectByName(EDITOR_HELPER_LAYER_NAME)
+      ?.children.at(0) as
+      | THREE.LineSegments<THREE.BufferGeometry, THREE.Material>
+      | undefined
+    expect(helper).toBeDefined()
+    const disposeHelperGeometry = vi
+      .spyOn(helper!.geometry, 'dispose')
+      .mockImplementation(() => {
+        throw new Error('helper geometry cleanup failed')
+      })
+    const disposeHelperMaterial = vi.spyOn(helper!.material, 'dispose')
+
+    expect(() => engine.removeModel(modelId)).toThrow(
+      'helper geometry cleanup failed',
+    )
+    expect(disposeHelperGeometry).toHaveBeenCalledTimes(1)
+    expect(disposeHelperMaterial).toHaveBeenCalledTimes(1)
+    expect(disposeRootGeometry).toHaveBeenCalledTimes(1)
+    expect(helper?.parent).toBeNull()
+    expect(root.parent).toBeNull()
+    expect(engine.getModel(modelId)).toBeUndefined()
+    expect(engine.getObject(root.uuid as ObjectUuid)).toBeUndefined()
+
+    expect(() => engine.removeModel(modelId)).not.toThrow()
+    expect(() => engine.dispose()).not.toThrow()
+    expect(disposeHelperGeometry).toHaveBeenCalledTimes(1)
+    expect(disposeHelperMaterial).toHaveBeenCalledTimes(1)
+    expect(disposeRootGeometry).toHaveBeenCalledTimes(1)
+  })
+
+  it('clears every model even when several lease releases fail', () => {
+    const { engine } = mountedEngine()
+    const firstRoot = new THREE.Group()
+    const secondRoot = new THREE.Group()
+    const first = oneGeometryResource()
+    const second = oneGeometryResource()
+    first.dispose.mockImplementation(() => {
+      throw new Error('first model cleanup failed')
+    })
+    second.dispose.mockImplementation(() => {
+      throw new Error('second model cleanup failed')
+    })
+    const firstId = engine.registerModel(
+      importedModel(firstRoot, 'first-error.glb', first.resources),
+    )
+    const secondId = engine.registerModel(
+      importedModel(secondRoot, 'second-error.glb', second.resources),
+    )
+
+    expect(() => engine.clearModels()).toThrow(
+      'first model cleanup failed',
+    )
+    expect(engine.listModelIds()).toEqual([])
+    expect(engine.getObject(firstRoot.uuid as ObjectUuid)).toBeUndefined()
+    expect(engine.getObject(secondRoot.uuid as ObjectUuid)).toBeUndefined()
+    expect(firstRoot.parent).toBeNull()
+    expect(secondRoot.parent).toBeNull()
+    expect(first.dispose).toHaveBeenCalledTimes(1)
+    expect(second.dispose).toHaveBeenCalledTimes(1)
+
+    expect(() => engine.clearModels()).not.toThrow()
+    expect(() => engine.dispose()).not.toThrow()
+    expect(first.dispose).toHaveBeenCalledTimes(1)
+    expect(second.dispose).toHaveBeenCalledTimes(1)
+    expect(engine.getModel(firstId)).toBeUndefined()
+    expect(engine.getModel(secondId)).toBeUndefined()
   })
 })
 
@@ -473,6 +723,110 @@ describe('EditorEngine viewport lifecycle', () => {
     expect(renderer.disposeCount).toBe(1)
     expect(controls.disposeCount).toBe(1)
     expect(container.contains(renderer.domElement)).toBe(false)
+  })
+
+  it('exhausts disposal after model, helper, controls, and renderer failures', () => {
+    const { engine, renderer, controls, container } = mountedEngine()
+    const firstRoot = new THREE.Mesh(
+      new THREE.BoxGeometry(),
+      new THREE.MeshBasicMaterial(),
+    )
+    const secondRoot = new THREE.Group()
+    const first = oneGeometryResource()
+    const second = oneGeometryResource()
+    first.dispose.mockImplementation(() => {
+      throw new Error('first model disposal failed')
+    })
+    second.dispose.mockImplementation(() => {
+      throw new Error('second model disposal failed')
+    })
+    engine.registerModel(
+      importedModel(firstRoot, 'dispose-first.glb', first.resources),
+    )
+    engine.registerModel(
+      importedModel(secondRoot, 'dispose-second.glb', second.resources),
+    )
+    engine.setSelection(firstRoot.uuid as ObjectUuid)
+    const helper = renderer.renderedScenes
+      .at(-1)
+      ?.getObjectByName(EDITOR_HELPER_LAYER_NAME)
+      ?.children.at(0) as
+      | THREE.LineSegments<THREE.BufferGeometry, THREE.Material>
+      | undefined
+    expect(helper).toBeDefined()
+    const disposeHelperGeometry = vi
+      .spyOn(helper!.geometry, 'dispose')
+      .mockImplementation(() => {
+        throw new Error('helper disposal failed')
+      })
+    const disposeHelperMaterial = vi
+      .spyOn(helper!.material, 'dispose')
+      .mockImplementation(() => {
+        throw new Error('helper material disposal failed')
+      })
+    controls.disposeError = new Error('controls disposal failed')
+    renderer.disposeError = new Error('renderer disposal failed')
+    const received: EngineEvent[] = []
+    engine.subscribe((event) => received.push(event))
+
+    expect(() => engine.dispose()).toThrow('helper disposal failed')
+    expect(engine.listModelIds()).toEqual([])
+    expect(engine.getObject(firstRoot.uuid as ObjectUuid)).toBeUndefined()
+    expect(engine.getObject(secondRoot.uuid as ObjectUuid)).toBeUndefined()
+    expect(firstRoot.parent).toBeNull()
+    expect(secondRoot.parent).toBeNull()
+    expect(first.dispose).toHaveBeenCalledTimes(1)
+    expect(second.dispose).toHaveBeenCalledTimes(1)
+    expect(disposeHelperGeometry).toHaveBeenCalledTimes(1)
+    expect(disposeHelperMaterial).toHaveBeenCalledTimes(1)
+    expect(controls.disposeCount).toBe(1)
+    expect(renderer.disposeCount).toBe(1)
+    expect(container.contains(renderer.domElement)).toBe(false)
+
+    const contextLost = new Event('webglcontextlost', {
+      cancelable: true,
+    })
+    const receivedCount = received.length
+    renderer.domElement.dispatchEvent(contextLost)
+    renderer.domElement.dispatchEvent(new Event('webglcontextrestored'))
+    controls.dispatchChange()
+    expect(contextLost.defaultPrevented).toBe(false)
+    expect(received).toHaveLength(receivedCount)
+
+    expect(() => engine.dispose()).not.toThrow()
+    expect(first.dispose).toHaveBeenCalledTimes(1)
+    expect(second.dispose).toHaveBeenCalledTimes(1)
+    expect(disposeHelperGeometry).toHaveBeenCalledTimes(1)
+    expect(disposeHelperMaterial).toHaveBeenCalledTimes(1)
+    expect(controls.disposeCount).toBe(1)
+    expect(renderer.disposeCount).toBe(1)
+  })
+
+  it('does not retain a queued frame with a synchronous scheduler', () => {
+    const renderer = new TestRenderer()
+    const controls = new TestControls()
+    const container = document.createElement('div')
+    document.body.append(container)
+    let nextFrameId = 1
+    const engine = new EditorEngine({
+      rendererFactory: () => renderer,
+      controlsFactory: () => controls,
+      scheduleRender: (callback) => {
+        callback(performance.now())
+        const frameId = nextFrameId
+        nextFrameId += 1
+        return frameId
+      },
+      cancelRender: () => undefined,
+    })
+
+    engine.mount(container)
+    const renderCount = renderer.renderedScenes.length
+    engine.requestRender()
+    engine.requestRender()
+
+    expect(renderer.renderedScenes).toHaveLength(renderCount + 2)
+    engine.dispose()
   })
 
   it('handles duplicate mount, framing boundaries, and unmounted disposal', () => {
