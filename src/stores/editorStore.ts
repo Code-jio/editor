@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia'
+import { markRaw } from 'vue'
 
 import type {
   FeedbackMessage,
@@ -11,7 +12,7 @@ import type {
   SelectedObjectDto,
 } from '@/types/editor'
 import type { UserDataValidationIssue } from '@/types/errors'
-import type { JsonObject } from '@/types/json'
+import type { JsonArray, JsonObject, JsonValue } from '@/types/json'
 
 export type WorkspacePhase = 'empty' | 'ready' | 'exporting'
 export type QueuePhase = 'idle' | 'running'
@@ -72,6 +73,18 @@ export interface EditorStoreState {
   operationFlags: EditorOperationFlags
   feedback: FeedbackMessage[]
   layout: EditorLayoutState
+}
+
+type JsonContainer = JsonArray | JsonObject
+
+interface JsonCloneFrame {
+  source: JsonContainer
+  target: JsonContainer
+}
+
+interface SceneTreeCloneFrame {
+  source: SceneTreeNodeDto
+  target: SceneTreeNodeDto
 }
 
 const EMPTY_STATISTICS: Readonly<ModelStatistics> = Object.freeze({
@@ -224,6 +237,96 @@ function copyQueueItem(item: LoadQueueItemDto): LoadQueueItemDto {
   }
 }
 
+function cloneJsonValue(
+  value: JsonValue,
+  pending: JsonCloneFrame[],
+): JsonValue {
+  if (value === null || typeof value !== 'object') {
+    return value
+  }
+
+  const target: JsonContainer = Array.isArray(value) ? [] : {}
+  pending.push({
+    source: value,
+    target,
+  })
+  return target
+}
+
+function cloneJsonObject(source: JsonObject): JsonObject {
+  const target: JsonObject = {}
+  const pending: JsonCloneFrame[] = [{ source, target }]
+
+  while (pending.length > 0) {
+    const frame = pending.pop()
+
+    if (frame === undefined) {
+      continue
+    }
+
+    if (Array.isArray(frame.source)) {
+      const targetArray = frame.target as JsonArray
+
+      for (const value of frame.source) {
+        targetArray.push(cloneJsonValue(value, pending))
+      }
+
+      continue
+    }
+
+    const targetObject = frame.target as JsonObject
+
+    for (const key of Object.keys(frame.source)) {
+      const value = frame.source[key]
+
+      if (value !== undefined) {
+        targetObject[key] = cloneJsonValue(value, pending)
+      }
+    }
+  }
+
+  return target
+}
+
+function cloneSceneTreeNode(source: SceneTreeNodeDto): SceneTreeNodeDto {
+  return {
+    ...source,
+    children: [],
+  }
+}
+
+function cloneSceneTree(
+  nodes: readonly SceneTreeNodeDto[],
+): SceneTreeNodeDto[] {
+  const clonedRoots: SceneTreeNodeDto[] = []
+  const pending: SceneTreeCloneFrame[] = []
+
+  for (const source of nodes) {
+    const target = cloneSceneTreeNode(source)
+    clonedRoots.push(target)
+    pending.push({ source, target })
+  }
+
+  while (pending.length > 0) {
+    const frame = pending.pop()
+
+    if (frame === undefined) {
+      continue
+    }
+
+    for (const sourceChild of frame.source.children) {
+      const targetChild = cloneSceneTreeNode(sourceChild)
+      frame.target.children.push(targetChild)
+      pending.push({
+        source: sourceChild,
+        target: targetChild,
+      })
+    }
+  }
+
+  return clonedRoots
+}
+
 export const useEditorStore = defineStore('editor', {
   state: createInitialState,
 
@@ -285,7 +388,7 @@ export const useEditorStore = defineStore('editor', {
     },
 
     setSceneTree(nodes: readonly SceneTreeNodeDto[]): void {
-      this.sceneTree = [...nodes]
+      this.sceneTree = markRaw(cloneSceneTree(nodes))
     },
 
     setQueueItems(items: readonly LoadQueueItemDto[]): void {
@@ -315,9 +418,11 @@ export const useEditorStore = defineStore('editor', {
 
     setDraftState(draftState: UserDataDraftState): void {
       this.userDataBaseline =
-        draftState.baseline === null ? null : { ...draftState.baseline }
+        draftState.baseline === null
+          ? null
+          : cloneJsonObject(draftState.baseline)
       this.userDataDraft =
-        draftState.draft === null ? null : { ...draftState.draft }
+        draftState.draft === null ? null : cloneJsonObject(draftState.draft)
       this.userDataJsonText = draftState.jsonText
       this.userDataEditorMode = draftState.editorMode
       this.userDataDraftDirty = draftState.dirty
@@ -327,7 +432,7 @@ export const useEditorStore = defineStore('editor', {
     },
 
     setStructuredDraft(draft: JsonObject, dirty: boolean): void {
-      this.userDataDraft = { ...draft }
+      this.userDataDraft = cloneJsonObject(draft)
       this.userDataDraftDirty = dirty
     },
 
