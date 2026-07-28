@@ -39,7 +39,7 @@ const emit = defineEmits<{
 const canvasHost = ref<HTMLElement>()
 const localMountFailed = ref(false)
 let resizeObserver: ResizeObserver | undefined
-let viewportMounted = false
+let ownedViewportPort: ModelViewportPort | undefined
 
 const visibleError = computed(() => {
   if (props.webglError !== null && props.webglError.trim().length > 0) {
@@ -60,8 +60,9 @@ function hideCanvasFromAssistiveTechnology(container: HTMLElement): void {
 
 function handleResize(entries: ResizeObserverEntry[]): void {
   const host = canvasHost.value
+  const port = ownedViewportPort
 
-  if (host === undefined) {
+  if (host === undefined || port === undefined) {
     return
   }
 
@@ -75,10 +76,42 @@ function handleResize(entries: ResizeObserverEntry[]): void {
     return
   }
 
-  props.port.resizeViewport(
+  port.resizeViewport(
     entry.contentRect.width,
     entry.contentRect.height,
   )
+}
+
+function reportInteractionError(error: unknown): void {
+  try {
+    emit('selection-error', error)
+  } catch {
+    // A consumer error must not interrupt ownership cleanup.
+  }
+}
+
+function releaseViewportOwnership(): void {
+  const observer = resizeObserver
+  const port = ownedViewportPort
+
+  resizeObserver = undefined
+  ownedViewportPort = undefined
+
+  if (port === undefined) {
+    return
+  }
+
+  try {
+    observer?.disconnect()
+  } catch (error: unknown) {
+    reportInteractionError(error)
+  }
+
+  try {
+    port.unmountViewport()
+  } catch (error: unknown) {
+    reportInteractionError(error)
+  }
 }
 
 function handlePointerSelection(event: MouseEvent): void {
@@ -126,27 +159,25 @@ onMounted(() => {
     return
   }
 
+  const port = props.port
+  ownedViewportPort = port
+
   try {
-    props.port.mountViewport(host)
-    viewportMounted = true
+    port.mountViewport(host)
     hideCanvasFromAssistiveTechnology(host)
+
+    const observer = new ResizeObserver(handleResize)
+    resizeObserver = observer
+    observer.observe(host)
   } catch {
     localMountFailed.value = true
+    releaseViewportOwnership()
     return
   }
-
-  resizeObserver = new ResizeObserver(handleResize)
-  resizeObserver.observe(host)
 })
 
 onBeforeUnmount(() => {
-  resizeObserver?.disconnect()
-  resizeObserver = undefined
-
-  if (viewportMounted) {
-    viewportMounted = false
-    props.port.unmountViewport()
-  }
+  releaseViewportOwnership()
 })
 </script>
 
