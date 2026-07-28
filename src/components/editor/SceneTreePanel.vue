@@ -30,6 +30,18 @@ interface StandardTreeNode {
   collapse(): void
 }
 
+interface NodeDepthFrame {
+  node: SceneTreeNodeDto
+  depth: number
+}
+
+interface FlattenedSceneTreeNode extends SceneTreeNodeDto {
+  flattenedDepth: number
+}
+
+const VIRTUAL_TREE_SAFE_MAX_DEPTH = 256
+const VIRTUAL_TREE_MAX_VISUAL_INDENT = 12
+
 const props = withDefaults(
   defineProps<{
     nodes: readonly SceneTreeNodeDto[]
@@ -115,6 +127,99 @@ const usesVirtualTree = computed(
 )
 
 const treeData = computed<SceneTreeNodeDto[]>(() => [...props.nodes])
+
+function exceedsVirtualTreeSafeDepth(): boolean {
+  const pending: NodeDepthFrame[] = props.nodes.map((node) => ({
+    node,
+    depth: 0,
+  }))
+  const visited = new Set<SceneTreeNodeDto>()
+
+  while (pending.length > 0) {
+    const frame = pending.pop()
+
+    if (frame === undefined || visited.has(frame.node)) {
+      continue
+    }
+
+    if (frame.depth > VIRTUAL_TREE_SAFE_MAX_DEPTH) {
+      return true
+    }
+
+    visited.add(frame.node)
+
+    for (
+      let index = frame.node.children.length - 1;
+      index >= 0;
+      index -= 1
+    ) {
+      const child = frame.node.children[index]
+
+      if (child !== undefined) {
+        pending.push({
+          node: child,
+          depth: frame.depth + 1,
+        })
+      }
+    }
+  }
+
+  return false
+}
+
+const usesFlattenedVirtualTree = computed(
+  () => usesVirtualTree.value && exceedsVirtualTreeSafeDepth(),
+)
+
+function flattenVirtualTree(): FlattenedSceneTreeNode[] {
+  const flattened: FlattenedSceneTreeNode[] = []
+  const pending: NodeDepthFrame[] = []
+  const visited = new Set<SceneTreeNodeDto>()
+
+  for (let index = props.nodes.length - 1; index >= 0; index -= 1) {
+    const node = props.nodes[index]
+
+    if (node !== undefined) {
+      pending.push({ node, depth: 0 })
+    }
+  }
+
+  while (pending.length > 0) {
+    const frame = pending.pop()
+
+    if (frame === undefined || visited.has(frame.node)) {
+      continue
+    }
+
+    visited.add(frame.node)
+    flattened.push({
+      ...frame.node,
+      children: [],
+      flattenedDepth: frame.depth,
+    })
+
+    for (
+      let index = frame.node.children.length - 1;
+      index >= 0;
+      index -= 1
+    ) {
+      const child = frame.node.children[index]
+
+      if (child !== undefined) {
+        pending.push({
+          node: child,
+          depth: frame.depth + 1,
+        })
+      }
+    }
+  }
+
+  return flattened
+}
+
+const virtualTreeData = computed<SceneTreeNodeDto[]>(() =>
+  usesFlattenedVirtualTree.value ? flattenVirtualTree() : treeData.value,
+)
 
 const searchResult = computed(() =>
   searchSceneTree(props.nodes, props.searchQuery),
@@ -264,7 +369,7 @@ async function syncTreeState(reveal = false): Promise<void> {
       return
     }
 
-    controller.setData(treeData.value)
+    controller.setData(virtualTreeData.value)
     controller.filter(props.searchQuery)
     controller.setExpandedKeys(effectiveExpandedKeys.value)
 
@@ -332,6 +437,26 @@ function isSearchVisible(node: SceneTreeNodeDto): boolean {
 
 function isSearchMatch(node: SceneTreeNodeDto): boolean {
   return searchResult.value.matchedKeys.has(node.key)
+}
+
+function getFlattenedDepth(node: SceneTreeNodeDto): number | undefined {
+  return (node as Partial<FlattenedSceneTreeNode>).flattenedDepth
+}
+
+function getVirtualNodeStyle(node: SceneTreeNodeDto): {
+  paddingLeft: string
+} | undefined {
+  const depth = getFlattenedDepth(node)
+
+  if (depth === undefined) {
+    return undefined
+  }
+
+  return {
+    paddingLeft: `${
+      Math.min(depth, VIRTUAL_TREE_MAX_VISUAL_INDENT) * 6
+    }px`,
+  }
 }
 
 watch(
@@ -442,7 +567,7 @@ onBeforeUnmount(() => {
       <ElTreeV2
         v-if="usesVirtualTree"
         ref="virtualTree"
-        :data="treeData"
+        :data="virtualTreeData"
         :props="{
           value: 'key',
           label: 'label',
@@ -457,6 +582,9 @@ onBeforeUnmount(() => {
         highlight-current
         data-testid="scene-tree-virtual"
         :data-object-count="objectNodeCount"
+        :data-hierarchy-mode="
+          usesFlattenedVirtualTree ? 'flattened' : 'nested'
+        "
         @node-click="handleNodeClick"
         @node-expand="handleNodeExpand"
         @node-collapse="handleNodeCollapse"
@@ -471,7 +599,15 @@ onBeforeUnmount(() => {
             :data-tree-key="data.key"
             :data-search-visible="isSearchVisible(data)"
             :data-search-match="isSearchMatch(data)"
+            :data-flattened-depth="getFlattenedDepth(data)"
+            :style="getVirtualNodeStyle(data)"
           >
+            <span
+              v-if="usesFlattenedVirtualTree"
+              class="scene-tree-node__depth"
+            >
+              层级 {{ getFlattenedDepth(data) }}
+            </span>
             <span class="scene-tree-node__type">
               {{ data.kind === 'virtual-root' ? 'SCENE' : data.objectType }}
             </span>
@@ -656,6 +792,7 @@ onBeforeUnmount(() => {
 }
 
 .scene-tree-node__type,
+.scene-tree-node__depth,
 .scene-tree-node__metadata,
 .scene-tree-node__dirty {
   flex: none;
@@ -663,6 +800,10 @@ onBeforeUnmount(() => {
   font-size: 9px;
   line-height: 16px;
   letter-spacing: 0.04em;
+}
+
+.scene-tree-node__depth {
+  color: var(--tree-muted);
 }
 
 .scene-tree-node__type {

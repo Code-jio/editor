@@ -381,7 +381,7 @@ describe('SceneTreePanel', () => {
     expect(target.text()).toContain('层级 10000')
     expect(target.attributes('data-search-match')).toBe('true')
     expect(
-      target.element.closest('.el-tree-v2__node')?.classList.contains(
+      target.element.closest('.el-tree-node')?.classList.contains(
         'is-current',
       ),
     ).toBe(true)
