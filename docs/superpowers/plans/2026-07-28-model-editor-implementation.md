@@ -385,6 +385,8 @@ test: add deterministic multi-format model fixtures
 - Create: `src/services/import/ResourceBundle.ts`
 - Create: `src/services/import/ResourceBundleRegistry.ts`
 - Create: `tests/unit/ResourceBundle.test.ts`
+- Modify: `src/types/editor.ts`
+- Modify: `tests/unit/userDataCodec.test.ts`
 
 - [ ] **Step 1: Write failing resource tests**
 
@@ -396,14 +398,17 @@ Cover:
 - unique case-insensitive path match with warning;
 - unique basename fallback;
 - ambiguous matches block;
-- HTTP/HTTPS/protocol-relative URLs block;
-- data URI passes unchanged;
+- HTTP/HTTPS scheme-relative, encoded-scheme, protocol-relative, and Windows
+  UNC URLs block before basename fallback;
+- valid data URI passes unchanged and clearly invalid `data:` input blocks;
 - externally supplied `blob:` URLs block, while URLs created by the current
   `ResourceAttempt` are accepted;
 - a drop containing only dependency/unsupported files returns
   `NO_SUPPORTED_MAIN_FILE` without queueing an item;
 - 100 MB is the inclusive batch-size warning boundary and never blocks import;
 - each attempt revokes every created URL exactly once;
+- `listMainFiles()` exposes stable `resourceFileId` DTOs without `File`;
+- released bundles cannot use an old DTO to recover or read a `File`;
 - registry releases a batch only after its final retryable item ends.
 
 - [ ] **Step 2: Run RED and commit**
@@ -423,7 +428,9 @@ test: add local resource bundle contract
 - [ ] **Step 3: Implement `ResourceBundle` and registry**
 
 `ResourceAttempt.resolve()` is the only function allowed to create dependency
-Blob URLs. `dispose()` is idempotent.
+Blob URLs. `dispose()` is idempotent. Real `File` descriptors remain private to
+`ResourceBundle`; queue-facing APIs exchange `FileDescriptorDto` and resolve it
+through the bundle's stable `resourceFileId` index.
 
 - [ ] **Step 4: Run GREEN and commit**
 
@@ -449,6 +456,9 @@ feat: resolve local model dependencies safely
 
 Use deferred Promises, not timeouts. Prove:
 
+- queue items and queue history retain only `FileDescriptorDto`, never `File`;
+- execution calls `bundle.createAttempt(item.mainFile)` so only the bundle can
+  recover the private `File` for the current attempt;
 - maximum executor concurrency is one;
 - stable input and append order;
 - failure proceeds to next item;

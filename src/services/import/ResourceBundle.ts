@@ -1,8 +1,9 @@
 import type {
   BatchId,
   EditorWarning,
-  FileDescriptor,
+  FileDescriptorDto,
   ResourceBundleId,
+  ResourceFileId,
 } from '@/types/editor'
 import type { EditorErrorCode } from '@/types/errors'
 import {
@@ -43,8 +44,8 @@ export interface ResourceAttempt {
 export interface ResourceBundle {
   readonly bundleId: ResourceBundleId
   readonly batchId: BatchId
-  listMainFiles(): readonly FileDescriptor[]
-  createAttempt(mainFile: FileDescriptor): ResourceAttempt
+  listMainFiles(): readonly FileDescriptorDto[]
+  createAttempt(mainFile: FileDescriptorDto): ResourceAttempt
   release(): void
 }
 
@@ -54,6 +55,10 @@ export interface CreateResourceBundleOptions {
   readonly files: readonly File[]
   readonly fileReader?: ResourceFileReader
   readonly objectUrls?: ObjectUrlPort
+}
+
+interface FileDescriptor extends FileDescriptorDto {
+  readonly file: File
 }
 
 export class ResourceResolutionError extends Error {
@@ -91,28 +96,58 @@ const DEFAULT_OBJECT_URLS: ObjectUrlPort = {
   revokeObjectURL: (url) => URL.revokeObjectURL(url),
 }
 
-export function createFileDescriptor(file: File): FileDescriptor {
+function createFileDescriptor(
+  file: File,
+  resourceFileId: ResourceFileId,
+): FileDescriptor {
   const virtualPath = getVirtualFilePath(file)
   const normalizedPath = normalizeVirtualPath(virtualPath)
   const displayName = file.name
-  const extensionSeparator = displayName.lastIndexOf('.')
-  const extension =
-    extensionSeparator === -1
-      ? ''
-      : displayName.slice(extensionSeparator + 1).toLocaleLowerCase()
 
   return Object.freeze({
     file,
+    resourceFileId,
     displayName,
     virtualPath,
     normalizedPath,
-    extension,
+    extension: getFileExtension(displayName),
     byteLength: file.size,
   })
 }
 
-export function isSupportedMainFile(descriptor: FileDescriptor): boolean {
-  return SUPPORTED_MAIN_EXTENSIONS.has(descriptor.extension)
+function getFileExtension(fileName: string): string {
+  const extensionSeparator = fileName.lastIndexOf('.')
+  return extensionSeparator === -1
+    ? ''
+    : fileName.slice(extensionSeparator + 1).toLocaleLowerCase()
+}
+
+export function isSupportedMainFileName(fileName: string): boolean {
+  return SUPPORTED_MAIN_EXTENSIONS.has(getFileExtension(fileName))
+}
+
+function isSupportedMainFile(descriptor: FileDescriptor): boolean {
+  return isSupportedMainFileName(descriptor.displayName)
+}
+
+function createResourceFileId(
+  bundleId: ResourceBundleId,
+  stableIndex: number,
+): ResourceFileId {
+  return `${bundleId}:resource-file:${stableIndex}` as ResourceFileId
+}
+
+function toFileDescriptorDto(
+  descriptor: FileDescriptor,
+): FileDescriptorDto {
+  return Object.freeze({
+    resourceFileId: descriptor.resourceFileId,
+    displayName: descriptor.displayName,
+    virtualPath: descriptor.virtualPath,
+    normalizedPath: descriptor.normalizedPath,
+    extension: descriptor.extension,
+    byteLength: descriptor.byteLength,
+  })
 }
 
 function findCandidates(
@@ -357,6 +392,8 @@ export class LocalResourceBundle implements ResourceBundle {
   readonly #attempts = new Set<LocalResourceAttempt>()
   #files: FileDescriptor[]
   #mainFiles: FileDescriptor[]
+  readonly #filesById = new Map<ResourceFileId, FileDescriptor>()
+  readonly #mainFileIds = new Set<ResourceFileId>()
   #released = false
 
   constructor(options: CreateResourceBundleOptions) {
@@ -364,24 +401,39 @@ export class LocalResourceBundle implements ResourceBundle {
     this.batchId = options.batchId
     this.#fileReader = options.fileReader ?? DEFAULT_FILE_READER
     this.#objectUrls = options.objectUrls ?? DEFAULT_OBJECT_URLS
-    this.#files = options.files.map(createFileDescriptor)
+    this.#files = options.files.map((file, index) =>
+      createFileDescriptor(
+        file,
+        createResourceFileId(options.bundleId, index),
+      ),
+    )
     this.#mainFiles = this.#files.filter(isSupportedMainFile)
+    for (const descriptor of this.#files) {
+      this.#filesById.set(descriptor.resourceFileId, descriptor)
+    }
+    for (const descriptor of this.#mainFiles) {
+      this.#mainFileIds.add(descriptor.resourceFileId)
+    }
   }
 
-  listMainFiles(): readonly FileDescriptor[] {
-    return [...this.#mainFiles]
+  listMainFiles(): readonly FileDescriptorDto[] {
+    return this.#mainFiles.map(toFileDescriptorDto)
   }
 
-  createAttempt(mainFile: FileDescriptor): ResourceAttempt {
+  createAttempt(mainFile: FileDescriptorDto): ResourceAttempt {
     if (this.#released) {
       throw new Error('ResourceBundle has been released')
     }
-    if (!this.#mainFiles.includes(mainFile)) {
+    const ownedMainFile = this.#filesById.get(mainFile.resourceFileId)
+    if (
+      ownedMainFile === undefined ||
+      !this.#mainFileIds.has(mainFile.resourceFileId)
+    ) {
       throw new Error('Main file does not belong to this ResourceBundle')
     }
 
     const attempt = new LocalResourceAttempt(
-      mainFile,
+      ownedMainFile,
       this.#files,
       this.#fileReader,
       this.#objectUrls,
@@ -401,6 +453,8 @@ export class LocalResourceBundle implements ResourceBundle {
       attempt.dispose()
     }
     this.#attempts.clear()
+    this.#filesById.clear()
+    this.#mainFileIds.clear()
     this.#mainFiles = []
     this.#files = []
   }

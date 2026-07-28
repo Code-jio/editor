@@ -8,6 +8,7 @@ export type ModelId = Brand<string, 'ModelId'>
 export type BatchId = Brand<string, 'BatchId'>
 export type QueueItemId = Brand<string, 'QueueItemId'>
 export type ResourceBundleId = Brand<string, 'ResourceBundleId'>
+export type ResourceFileId = Brand<string, 'ResourceFileId'>
 export type ObjectUuid = Brand<string, 'ObjectUuid'>
 
 export interface OperationToken {
@@ -94,8 +95,8 @@ export type LoadPhase =
   | 'committing'
   | 'finished'
 
-export interface FileDescriptor {
-  file: File
+export interface FileDescriptorDto {
+  resourceFileId: ResourceFileId
   displayName: string
   virtualPath: string
   normalizedPath: string
@@ -107,7 +108,7 @@ export interface LoadQueueItem {
   queueItemId: QueueItemId
   batchId: BatchId
   bundleId: ResourceBundleId
-  mainFile: FileDescriptor
+  mainFile: FileDescriptorDto
   format: ModelSource['format']
   stableOrder: number
   attempt: number
