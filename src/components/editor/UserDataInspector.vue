@@ -34,10 +34,16 @@ const emit = defineEmits<{
 const localIssues = ref<UserDataValidationIssue[]>([])
 const locallyChanged = ref(false)
 const switchBlocked = ref(false)
+const editResetGeneration = ref(0)
 const formTab = ref<HTMLButtonElement | null>(null)
 const jsonTab = ref<HTMLButtonElement | null>(null)
 const inspectorTitleId = `${useId()}-user-data-title`
 let latestLocalDraft: JsonObject | null = null
+let focusRequestSequence = 0
+let pendingFocusRequest: {
+  mode: EditorMode
+  sequence: number
+} | null = null
 
 const selectionKey = computed(() =>
   props.selection === null
@@ -89,10 +95,12 @@ function handleValidation(nextIssues: UserDataValidationIssue[]): void {
 }
 
 function handleFormChange(value: JsonObject): void {
+  const localSnapshot = userDataCodec.clone(value)
+  const jsonSnapshot = JSON.stringify(localSnapshot, null, 2)
   locallyChanged.value = true
-  latestLocalDraft = userDataCodec.clone(value)
-  emit('update:draft', value)
-  emit('update:json-text', JSON.stringify(value, null, 2))
+  latestLocalDraft = localSnapshot
+  emit('update:draft', userDataCodec.clone(localSnapshot))
+  emit('update:json-text', jsonSnapshot)
 }
 
 function handleJsonText(value: string): void {
@@ -101,12 +109,19 @@ function handleJsonText(value: string): void {
 }
 
 function handleJsonChange(value: JsonObject): void {
+  const localSnapshot = userDataCodec.clone(value)
   locallyChanged.value = true
-  latestLocalDraft = userDataCodec.clone(value)
-  emit('update:draft', value)
+  latestLocalDraft = localSnapshot
+  emit('update:draft', userDataCodec.clone(localSnapshot))
+}
+
+function clearPendingFocusRequest(): void {
+  focusRequestSequence += 1
+  pendingFocusRequest = null
 }
 
 function requestMode(mode: EditorMode, force = false): boolean {
+  clearPendingFocusRequest()
   if (!force && mode === props.mode) {
     return true
   }
@@ -136,8 +151,11 @@ function handleModeKeydown(event: KeyboardEvent, currentMode: EditorMode): void 
 
   event.preventDefault()
   if (requestMode(targetMode, true)) {
-    const target = targetMode === 'form' ? formTab.value : jsonTab.value
-    target?.focus()
+    focusRequestSequence += 1
+    pendingFocusRequest = {
+      mode: targetMode,
+      sequence: focusRequestSequence,
+    }
   }
 }
 
@@ -153,6 +171,8 @@ function cancelDraft(): void {
   localIssues.value = []
   switchBlocked.value = false
   latestLocalDraft = null
+  editResetGeneration.value += 1
+  clearPendingFocusRequest()
   emit('cancel')
 }
 
@@ -161,8 +181,28 @@ watch(selectionKey, () => {
   localIssues.value = []
   switchBlocked.value = false
   latestLocalDraft = null
+  clearPendingFocusRequest()
   emit('validation-change', [])
 })
+
+watch(
+  () => props.mode,
+  (mode) => {
+    const request = pendingFocusRequest
+    if (request === null) {
+      return
+    }
+    pendingFocusRequest = null
+    if (
+      request.mode !== mode ||
+      request.sequence !== focusRequestSequence
+    ) {
+      return
+    }
+    const target = mode === 'form' ? formTab.value : jsonTab.value
+    target?.focus()
+  },
+)
 
 watch(
   () =>
@@ -319,6 +359,7 @@ watch(
         <UserDataFormEditor
           :model-value="editableDraft"
           :selection-key="selectionKey"
+          :reset-generation="editResetGeneration"
           @change="handleFormChange"
           @validation-change="handleValidation"
         />
@@ -333,6 +374,7 @@ watch(
         <UserDataJsonEditor
           :model-value="jsonText"
           :selection-key="selectionKey"
+          :reset-generation="editResetGeneration"
           @update:model-value="handleJsonText"
           @change="handleJsonChange"
           @validation-change="handleValidation"
