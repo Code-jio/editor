@@ -1009,4 +1009,123 @@ describe('ModelLoadQueue', () => {
     queue.remove(result.queuedItemIds[0]!)
     expect(registry.get(bundle.bundleId)).toBeUndefined()
   })
+
+  it.each([
+    {
+      label: 'an Error whose message getter throws',
+      createThrownValue() {
+        const error = new Error('hidden message')
+        Object.defineProperty(error, 'message', {
+          get() {
+            throw new Error('message getter escaped')
+          },
+        })
+        return error
+      },
+      expectedMessage: 'Unknown cleanup error',
+    },
+    {
+      label: 'a revoked Proxy',
+      createThrownValue() {
+        const revocable = Proxy.revocable({}, {})
+        revocable.revoke()
+        return revocable.proxy
+      },
+      expectedMessage: 'Unknown cleanup error',
+    },
+    {
+      label: 'a value whose JSON serialization throws',
+      createThrownValue() {
+        return {
+          toJSON() {
+            throw new Error('JSON serialization escaped')
+          },
+          toString() {
+            return 'safe string fallback'
+          },
+        }
+      },
+      expectedMessage: 'safe string fallback',
+    },
+    {
+      label: 'a value whose JSON and string conversion both throw',
+      createThrownValue() {
+        return {
+          toJSON() {
+            throw new Error('JSON serialization escaped')
+          },
+          [Symbol.toPrimitive]() {
+            throw new Error('string conversion escaped')
+          },
+        }
+      },
+      expectedMessage: 'Unknown cleanup error',
+    },
+  ])(
+    'keeps terminal cleanup total for $label',
+    async ({ createThrownValue, expectedMessage }) => {
+      const { registry, createBundle } = createRegistryHarness()
+      const bundle = createBundle(['terminal.glb'])
+      const controlled = createControlledExecutor()
+      const originalRelease = registry.releaseReference.bind(registry)
+      const unhandledRejections: unknown[] = []
+      const onUnhandledRejection = (reason: unknown): void => {
+        unhandledRejections.push(reason)
+      }
+      let releaseMayFail = true
+      const queueRegistry = {
+        get: registry.get.bind(registry),
+        retain: registry.retain.bind(registry),
+        releaseReference(
+          bundleId: ResourceBundleId,
+          referenceId: string,
+          options?: { readonly retryable?: boolean },
+        ) {
+          if (releaseMayFail) {
+            throw createThrownValue()
+          }
+          originalRelease(bundleId, referenceId, options)
+        },
+      } as unknown as ResourceBundleRegistry
+      const queue = createQueue(queueRegistry, controlled.executor)
+
+      const events: QueueEvent[] = []
+      queue.subscribe((event) => events.push(event))
+      process.on('unhandledRejection', onUnhandledRejection)
+
+      try {
+        queue.appendBatch(bundle)
+        const call = await controlled.waitForCall(0)
+        call.gate.resolve()
+        await call.finished
+        await flushQueueContinuation()
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve)
+        })
+
+        expect(queue.getSnapshot()[0]).toMatchObject({
+          status: 'succeeded',
+          warnings: [
+            expect.objectContaining({
+              code: 'RESOURCE_RELEASE_FAILED',
+            }),
+          ],
+        })
+        expect(events.at(-1)).toEqual({ type: 'idle' })
+        expect(getCleanupDiagnostics(queue)).toContainEqual(
+          expect.objectContaining({
+            stage: 'terminal-success',
+            technicalMessage: expectedMessage,
+          }),
+        )
+        expect(unhandledRejections).toEqual([])
+      } finally {
+        process.off('unhandledRejection', onUnhandledRejection)
+        releaseMayFail = false
+        queue.dispose()
+      }
+
+      expect(registry.get(bundle.bundleId)).toBeUndefined()
+    },
+  )
 })
