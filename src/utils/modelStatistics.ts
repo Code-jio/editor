@@ -35,6 +35,14 @@ const SUPPORTED_MATERIAL_TYPES = new Set([
   'SpriteMaterial',
 ])
 
+function safeIsArray(value: unknown): value is unknown[] {
+  try {
+    return Array.isArray(value)
+  } catch {
+    return false
+  }
+}
+
 export function createCollectedModelResources(): CollectedModelResources {
   return {
     geometries: new Set(),
@@ -45,12 +53,32 @@ export function createCollectedModelResources(): CollectedModelResources {
 }
 
 function isPlainContainer(value: object): boolean {
-  const prototype = Object.getPrototypeOf(value)
-  return (
-    Array.isArray(value) ||
-    prototype === Object.prototype ||
-    prototype === null
-  )
+  try {
+    const prototype = Object.getPrototypeOf(value)
+    return (
+      safeIsArray(value) ||
+      prototype === Object.prototype ||
+      prototype === null
+    )
+  } catch {
+    return false
+  }
+}
+
+function safeOwnKeys(value: object): readonly PropertyKey[] {
+  try {
+    return Reflect.ownKeys(value)
+  } catch {
+    return []
+  }
+}
+
+function safeRead(value: object, key: PropertyKey): unknown {
+  try {
+    return Reflect.get(value, key)
+  } catch {
+    return undefined
+  }
 }
 
 function collectTextures(
@@ -60,11 +88,8 @@ function collectTextures(
   const pending: unknown[] = []
   const visited = new WeakSet<object>()
 
-  for (const key of Reflect.ownKeys(material)) {
-    const descriptor = Reflect.getOwnPropertyDescriptor(material, key)
-    if (descriptor !== undefined && 'value' in descriptor) {
-      pending.push(descriptor.value)
-    }
+  for (const key of safeOwnKeys(material)) {
+    pending.push(safeRead(material, key))
   }
 
   while (pending.length > 0) {
@@ -72,7 +97,7 @@ function collectTextures(
     if (value === null || typeof value !== 'object') {
       continue
     }
-    if ((value as THREE.Texture).isTexture === true) {
+    if (safeRead(value, 'isTexture') === true) {
       textures.add(value as THREE.Texture)
       continue
     }
@@ -80,11 +105,8 @@ function collectTextures(
       continue
     }
     visited.add(value)
-    for (const key of Reflect.ownKeys(value)) {
-      const descriptor = Reflect.getOwnPropertyDescriptor(value, key)
-      if (descriptor !== undefined && 'value' in descriptor) {
-        pending.push(descriptor.value)
-      }
+    for (const key of safeOwnKeys(value)) {
+      pending.push(safeRead(value, key))
     }
   }
 }
@@ -101,37 +123,80 @@ function addObjectResources(
   object: THREE.Object3D,
   resources: CollectedModelResources,
 ): void {
-  const renderable = object as THREE.Object3D & {
-    isLine?: boolean
-    isMesh?: boolean
-    isPoints?: boolean
-    isSprite?: boolean
-    geometry?: THREE.BufferGeometry
-    material?: THREE.Material | THREE.Material[]
-  }
   const hasGeometry =
-    renderable.isMesh === true ||
-    renderable.isLine === true ||
-    renderable.isPoints === true
-  const hasMaterial = hasGeometry || renderable.isSprite === true
-  if (!hasMaterial || renderable.material === undefined) {
-    return
+    safeRead(object, 'isMesh') === true ||
+    safeRead(object, 'isLine') === true ||
+    safeRead(object, 'isPoints') === true
+  const hasMaterial =
+    hasGeometry || safeRead(object, 'isSprite') === true
+  const geometry = safeRead(object, 'geometry')
+  if (
+    hasGeometry &&
+    geometry !== null &&
+    typeof geometry === 'object' &&
+    safeRead(geometry, 'isBufferGeometry') === true
+  ) {
+    resources.geometries.add(geometry as THREE.BufferGeometry)
   }
 
-  if (hasGeometry && renderable.geometry !== undefined) {
-    resources.geometries.add(renderable.geometry)
+  const materialCandidates: unknown[] = []
+  if (hasMaterial) {
+    const materialValue = safeRead(object, 'material')
+    if (safeIsArray(materialValue)) {
+      for (let index = 0; index < materialValue.length; index += 1) {
+        materialCandidates.push(safeRead(materialValue, index))
+      }
+    } else {
+      materialCandidates.push(materialValue)
+    }
   }
-  const materials = Array.isArray(renderable.material)
-    ? renderable.material
-    : [renderable.material]
-  for (const material of materials) {
-    addMaterialResources(material, resources)
+  for (const material of materialCandidates) {
+    if (
+      material !== null &&
+      typeof material === 'object' &&
+      safeRead(material, 'isMaterial') === true
+    ) {
+      addMaterialResources(material as THREE.Material, resources)
+    }
   }
 
-  const skinned = object as THREE.SkinnedMesh
-  if (skinned.isSkinnedMesh === true && skinned.skeleton !== undefined) {
-    resources.skeletons.add(skinned.skeleton)
+  const skeleton = safeRead(object, 'skeleton')
+  if (
+    safeRead(object, 'isSkinnedMesh') === true &&
+    skeleton !== null &&
+    typeof skeleton === 'object'
+  ) {
+    resources.skeletons.add(skeleton as THREE.Skeleton)
   }
+}
+
+export function collectModelResources(
+  root: THREE.Object3D,
+  resources = createCollectedModelResources(),
+): CollectedModelResources {
+  const pending: object[] = [root]
+  const visited = new WeakSet<object>()
+
+  while (pending.length > 0) {
+    const object = pending.pop()!
+    if (visited.has(object)) {
+      continue
+    }
+    visited.add(object)
+    addObjectResources(object as THREE.Object3D, resources)
+
+    const children = safeRead(object, 'children')
+    if (!safeIsArray(children)) {
+      continue
+    }
+    for (let index = children.length - 1; index >= 0; index -= 1) {
+      const child = safeRead(children, index)
+      if (child !== null && typeof child === 'object') {
+        pending.push(child)
+      }
+    }
+  }
+  return resources
 }
 
 function triangleCount(geometry: THREE.BufferGeometry): number {
@@ -264,11 +329,11 @@ export function analyzeModel(
   let meshCount = 0
   let triangles = 0
   const pending = [root]
+  collectModelResources(root, resources)
 
   while (pending.length > 0) {
     const object = pending.pop()!
     nodeCount += 1
-    addObjectResources(object, resources)
     const mesh = object as THREE.Mesh
     if (mesh.isMesh === true) {
       meshCount += 1

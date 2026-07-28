@@ -21,6 +21,7 @@ import type {
 } from '@/types/editor'
 import {
   analyzeModel,
+  collectModelResources,
   createCollectedModelResources,
 } from '@/utils/modelStatistics'
 
@@ -161,11 +162,26 @@ export class ModelImportService {
     let parsed:
       | Awaited<ReturnType<ModelImportAdapter['parse']>>
       | undefined
+    let resources:
+      | ReturnType<typeof createCollectedModelResources>
+      | undefined
     let parseError: unknown
     try {
       parsed = await adapter.parse({ item, attempt, manager })
     } catch (error: unknown) {
       parseError = error
+    }
+
+    const collectParsedRootResources = (): void => {
+      if (parsed === undefined) {
+        return
+      }
+      const root = parsed.root
+      if (root === null || typeof root !== 'object') {
+        return
+      }
+      resources ??= createCollectedModelResources()
+      collectModelResources(root, resources)
     }
 
     try {
@@ -176,18 +192,11 @@ export class ModelImportService {
       if (parsed?.root?.isObject3D !== true) {
         throw new TypeError('The import adapter returned no Object3D root.')
       }
-    } catch (error: unknown) {
-      throw toModelImportError(item, error)
-    }
-    if (parsed === undefined) {
-      throw toModelImportError(
-        item,
-        new TypeError('The import adapter returned no result.'),
-      )
-    }
+      if (parsed === undefined) {
+        throw new TypeError('The import adapter returned no result.')
+      }
 
-    const resources = createCollectedModelResources()
-    try {
+      resources = createCollectedModelResources()
       const analysis = analyzeModel(
         parsed.root,
         parsed.animations,
@@ -206,16 +215,28 @@ export class ModelImportService {
         resources,
       }
     } catch (error: unknown) {
+      const cleanupErrors: unknown[] = []
       try {
-        disposeCollectedModelResources(resources)
-      } catch (cleanupError: unknown) {
+        collectParsedRootResources()
+      } catch (collectionError: unknown) {
+        cleanupErrors.push(collectionError)
+      }
+      if (resources !== undefined) {
+        try {
+          disposeCollectedModelResources(resources)
+        } catch (cleanupError: unknown) {
+          cleanupErrors.push(cleanupError)
+        }
+      }
+      const importError = toModelImportError(item, error)
+      if (cleanupErrors.length > 0) {
         throw new AggregateError(
-          [toModelImportError(item, error), cleanupError],
+          [importError, ...cleanupErrors],
           'Model import post-processing and cleanup both failed.',
-          { cause: cleanupError },
+          { cause: error },
         )
       }
-      throw toModelImportError(item, error)
+      throw importError
     }
   }
 }

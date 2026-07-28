@@ -148,6 +148,22 @@ async function corruptedEmbeddedImageGlb(): Promise<File> {
   return file
 }
 
+function glbDocument(json: object): ArrayBuffer {
+  const jsonBytes = new TextEncoder().encode(JSON.stringify(json))
+  const paddedJsonLength = Math.ceil(jsonBytes.length / 4) * 4
+  const buffer = new ArrayBuffer(12 + 8 + paddedJsonLength)
+  const view = new DataView(buffer)
+  view.setUint32(0, 0x46546c67, true)
+  view.setUint32(4, 2, true)
+  view.setUint32(8, buffer.byteLength, true)
+  view.setUint32(12, paddedJsonLength, true)
+  view.setUint32(16, 0x4e4f534a, true)
+  const chunk = new Uint8Array(buffer, 20, paddedJsonLength)
+  chunk.fill(0x20)
+  chunk.set(jsonBytes)
+  return buffer
+}
+
 function queueItem(mainFile: FileDescriptorDto): LoadQueueItem {
   return {
     queueItemId: `queue-${mainFile.normalizedPath}` as QueueItemId,
@@ -286,6 +302,7 @@ describe('ModelImportService production adapters', () => {
       | undefined
     expect(loaderOwnedUrl).toMatch(/^blob:/u)
     expect(createObjectUrl).toHaveBeenCalledTimes(1)
+    expect(revokeObjectUrl).toHaveBeenCalledTimes(1)
     expect(revokeObjectUrl).toHaveBeenCalledWith(loaderOwnedUrl)
     expect(URL.createObjectURL).toBe(visibleCreateObjectUrl)
     disposeCollectedModelResources(imported.resources)
@@ -605,41 +622,38 @@ describe('ModelImportService production adapters', () => {
     }
   })
 
-  it('forces a declared Blob URI through the attempt even when an unrelated task creates it during the capture window', async () => {
+  it.each(['gltf', 'glb'] as const)(
+    'forces a declared Blob URI in $format through the attempt even when an unrelated task creates it during the capture window',
+    async (format) => {
     const foreignUrl = 'blob:https://model-editor.invalid/foreign'
     const foreignBlob = new Blob([new Uint8Array(12)])
-    const gltfFile = new File(
-      [
-        JSON.stringify({
-          asset: { version: '2.0' },
-          buffers: [{ uri: foreignUrl, byteLength: 12 }],
-          bufferViews: [{ buffer: 0, byteLength: 12 }],
-          accessors: [
-            {
-              bufferView: 0,
-              componentType: 5126,
-              count: 1,
-              type: 'VEC3',
-            },
-          ],
-          meshes: [
-            { primitives: [{ attributes: { POSITION: 0 } }] },
-          ],
-          nodes: [{ mesh: 0 }],
-          scenes: [{ nodes: [0] }],
-          scene: 0,
-        }),
+    const document = {
+      asset: { version: '2.0' },
+      buffers: [{ uri: foreignUrl, byteLength: 12 }],
+      bufferViews: [{ buffer: 0, byteLength: 12 }],
+      accessors: [
+        {
+          bufferView: 0,
+          componentType: 5126,
+          count: 1,
+          type: 'VEC3',
+        },
       ],
-      'declared-foreign.gltf',
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+      nodes: [{ mesh: 0 }],
+      scenes: [{ nodes: [0] }],
+      scene: 0,
+    }
+    const fileName = `declared-foreign.${format}`
+    const gltfFile = new File(
+      [format === 'glb' ? glbDocument(document) : JSON.stringify(document)],
+      fileName,
     )
     Object.defineProperty(gltfFile, 'webkitRelativePath', {
       configurable: true,
-      value: 'declared-foreign.gltf',
+      value: fileName,
     })
-    const harness = createHarnessFromFiles(
-      [gltfFile],
-      'declared-foreign.gltf',
-    )
+    const harness = createHarnessFromFiles([gltfFile], fileName)
     const nativeCreateObjectUrl = URL.createObjectURL
     const createObjectUrl = vi
       .spyOn(URL, 'createObjectURL')
@@ -680,7 +694,8 @@ describe('ModelImportService production adapters', () => {
     expect(createObjectUrl).toHaveBeenCalledWith(foreignBlob)
     expect(revokeObjectUrl).not.toHaveBeenCalledWith(foreignUrl)
     expect(URL.createObjectURL).toBe(visibleCreateObjectUrl)
-  })
+    },
+  )
 
   it('revokes a consumed loader-owned Blob URL and restores global ports when embedded image decoding fails', async () => {
     const file = await corruptedEmbeddedImageGlb()
@@ -692,9 +707,16 @@ describe('ModelImportService production adapters', () => {
     const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL')
     const visibleCreateObjectUrl = URL.createObjectURL
     const visibleRevokeObjectUrl = URL.revokeObjectURL
+    let manager: THREE.LoadingManager | undefined
+    const service = new ModelImportService({
+      loadingManagerFactory: () => {
+        manager = new THREE.LoadingManager()
+        return manager
+      },
+    })
 
     await expect(
-      new ModelImportService().import(
+      service.import(
         harness.item,
         harness.attempt,
         context(harness.phases),
@@ -705,9 +727,20 @@ describe('ModelImportService production adapters', () => {
       | string
       | undefined
     expect(loaderOwnedUrl).toMatch(/^blob:/u)
+    expect(revokeObjectUrl).toHaveBeenCalledTimes(1)
     expect(revokeObjectUrl).toHaveBeenCalledWith(loaderOwnedUrl)
     expect(URL.createObjectURL).toBe(visibleCreateObjectUrl)
     expect(URL.revokeObjectURL).toBe(visibleRevokeObjectUrl)
+    let restoredStateError: unknown
+    try {
+      manager!.resolveURL(loaderOwnedUrl!)
+    } catch (error: unknown) {
+      restoredStateError = error
+    }
+    expect(restoredStateError).toMatchObject({
+      code: 'REMOTE_DEPENDENCY_BLOCKED',
+      resourcePath: loaderOwnedUrl,
+    })
   })
 
   it('disposes collected resources exactly once when unified post-processing fails', async () => {

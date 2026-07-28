@@ -6,7 +6,10 @@ import {
   MAX_TEXTURE_DIMENSION,
   MAX_TRIANGLE_COUNT,
 } from '@/config/performance'
-import { analyzeModel } from '@/utils/modelStatistics'
+import {
+  analyzeModel,
+  collectModelResources,
+} from '@/utils/modelStatistics'
 
 function nonIndexedGeometry(triangleCount: number): THREE.BufferGeometry {
   const geometry = new THREE.BufferGeometry()
@@ -95,6 +98,37 @@ describe('modelStatistics', () => {
     expect(analyzeModel(chain(10_000), []).statistics.nodeCount).toBe(
       10_000,
     )
+  })
+
+  it('continues collecting sibling resources when one object resource getter throws', () => {
+    const root = new THREE.Group()
+    const hostile = new THREE.Object3D() as THREE.Object3D & {
+      isMesh: boolean
+    }
+    hostile.isMesh = true
+    Object.defineProperty(hostile, 'geometry', {
+      configurable: true,
+      get() {
+        throw new Error('hostile geometry getter')
+      },
+    })
+    Object.defineProperty(hostile, 'material', {
+      configurable: true,
+      get() {
+        throw new Error('hostile material getter')
+      },
+    })
+    const siblingGeometry = nonIndexedGeometry(1)
+    const siblingMaterial = new THREE.MeshBasicMaterial()
+    root.add(
+      hostile,
+      new THREE.Mesh(siblingGeometry, siblingMaterial),
+    )
+
+    const resources = collectModelResources(root)
+
+    expect(resources.geometries).toEqual(new Set([siblingGeometry]))
+    expect(resources.materials).toEqual(new Set([siblingMaterial]))
   })
 
   it('collects disposable geometry and materials from lines, points, and sprites without counting them as triangle meshes', () => {
