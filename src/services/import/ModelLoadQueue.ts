@@ -151,8 +151,15 @@ function isEditorError(value: unknown): value is EditorError {
 }
 
 function getTechnicalMessage(error: unknown): string {
-  if (error instanceof Error) {
-    return error.message
+  try {
+    if (error instanceof Error) {
+      const message: unknown = error.message
+      return typeof message === 'string'
+        ? message
+        : 'Unknown cleanup error'
+    }
+  } catch {
+    return 'Unknown cleanup error'
   }
 
   if (typeof error === 'string') {
