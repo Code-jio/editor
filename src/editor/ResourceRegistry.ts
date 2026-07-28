@@ -9,6 +9,8 @@ import type {
   Texture,
 } from 'three'
 
+import { runCleanupActions } from '@/editor/cleanup'
+
 interface DisposableResource {
   dispose(): void
 }
@@ -22,22 +24,6 @@ interface ResourceSnapshot {
 
 const disposedUncommittedCollections =
   new WeakSet<CollectedModelResources>()
-
-function runCleanupActions(actions: readonly (() => void)[]): void {
-  let firstError: unknown
-
-  for (const action of actions) {
-    try {
-      action()
-    } catch (error: unknown) {
-      firstError ??= error
-    }
-  }
-
-  if (firstError !== undefined) {
-    throw firstError
-  }
-}
 
 function disposeAll(resources: Iterable<DisposableResource>): void {
   runCleanupActions(

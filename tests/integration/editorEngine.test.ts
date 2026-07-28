@@ -9,6 +9,7 @@ import {
   type RaycasterPort,
   type RendererPort,
 } from '@/editor/EditorEngine'
+import { createSafeDiagnosticReporter } from '@/editor/events'
 import { disposeCollectedModelResources } from '@/editor/ResourceRegistry'
 import { SelectionController } from '@/editor/SelectionController'
 import type {
@@ -398,6 +399,21 @@ describe('EditorEngine scene ownership and indexes', () => {
     ])
     expect(diagnosticReporter).toHaveBeenCalledWith(listenerError)
     engine.dispose()
+  })
+
+  it('uses the global reportError function as the default diagnostic channel', () => {
+    const diagnostic = new Error('default diagnostic')
+    const globalReporter = vi.fn()
+    vi.stubGlobal('reportError', globalReporter)
+
+    try {
+      const reportDiagnostic = createSafeDiagnosticReporter()
+
+      expect(() => reportDiagnostic(diagnostic)).not.toThrow()
+      expect(globalReporter).toHaveBeenCalledWith(diagnostic)
+    } finally {
+      vi.unstubAllGlobals()
+    }
   })
 
   it('reports render scheduling failures after register and remove commits', () => {

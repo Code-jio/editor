@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 
+import { runCleanupActions } from '@/editor/cleanup'
 import type { ObjectUuid } from '@/types/editor'
 
 export interface RaycastHit {
@@ -30,22 +31,6 @@ export interface SelectionControllerOptions {
 
 const HELPER_LAYER = 1
 const SELECTION_HELPER_NAME = 'editor-selection-helper'
-
-function runCleanupActions(actions: readonly (() => void)[]): void {
-  let firstError: unknown
-
-  for (const action of actions) {
-    try {
-      action()
-    } catch (error: unknown) {
-      firstError ??= error
-    }
-  }
-
-  if (firstError !== undefined) {
-    throw firstError
-  }
-}
 
 function isRaycastTarget(object: THREE.Object3D): boolean {
   return (

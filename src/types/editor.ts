@@ -37,7 +37,7 @@ export interface ModelStatistics {
   animationCount: number
 }
 
-export interface ModelRecord {
+export interface ModelView {
   modelId: ModelId
   instanceOrdinal: number
   source: ModelSource
@@ -45,9 +45,12 @@ export interface ModelRecord {
   animations: THREE.AnimationClip[]
   statistics: ModelStatistics
   warnings: EditorWarning[]
-  resourceLease: ModelResourceLease
   contentRevision: number
   exportedRevision: number
+}
+
+export interface ModelRecord extends ModelView {
+  resourceLease: ModelResourceLease
 }
 
 export interface ModelSummaryDto {
@@ -216,8 +219,8 @@ export interface ExportPreflightResult {
 }
 
 export interface ExportModelSource {
-  listModels(): readonly Readonly<ModelRecord>[]
-  getModel(modelId: ModelId): Readonly<ModelRecord> | undefined
+  listModels(): readonly ModelView[]
+  getModel(modelId: ModelId): ModelView | undefined
 }
 
 export interface GlbExportService {
