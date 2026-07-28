@@ -87,6 +87,11 @@ interface ModelScan {
   readonly objectNameCounts: Map<string, number>
 }
 
+export interface ExportModelSnapshot {
+  readonly models: readonly ModelView[]
+  readonly preflight: ExportPreflightResult
+}
+
 function scanModel(model: ModelView): ModelScan {
   const errors: EditorError[] = []
   const warnings: EditorWarning[] = []
@@ -248,29 +253,10 @@ export function resolveExportModels(
   return model === undefined ? [] : [model]
 }
 
-export function runExportPreflight(
-  source: ExportModelSource,
+export function runExportPreflightForModels(
+  models: readonly ModelView[],
   scope: ExportScope,
 ): ExportPreflightResult {
-  let models: ModelView[]
-  try {
-    models = resolveExportModels(source, scope)
-  } catch (error: unknown) {
-    return {
-      scope,
-      modelIds: [],
-      errors: [
-        preflightFailure(
-          { kind: 'workspace' },
-          'The export scope could not be read.',
-          errorMessage(error),
-        ),
-      ],
-      warnings: [],
-      canExport: false,
-    }
-  }
-
   if (models.length === 0) {
     const missingScope: EditorError['scope'] =
       scope.kind === 'model'
@@ -311,4 +297,43 @@ export function runExportPreflight(
     warnings,
     canExport: errors.length === 0,
   }
+}
+
+export function createExportModelSnapshot(
+  source: ExportModelSource,
+  scope: ExportScope,
+): ExportModelSnapshot {
+  let models: readonly ModelView[]
+  try {
+    models = resolveExportModels(source, scope)
+  } catch (error: unknown) {
+    return {
+      models: [],
+      preflight: {
+        scope,
+        modelIds: [],
+        errors: [
+          preflightFailure(
+            { kind: 'workspace' },
+            'The export scope could not be read.',
+            errorMessage(error),
+          ),
+        ],
+        warnings: [],
+        canExport: false,
+      },
+    }
+  }
+
+  return {
+    models,
+    preflight: runExportPreflightForModels(models, scope),
+  }
+}
+
+export function runExportPreflight(
+  source: ExportModelSource,
+  scope: ExportScope,
+): ExportPreflightResult {
+  return createExportModelSnapshot(source, scope).preflight
 }

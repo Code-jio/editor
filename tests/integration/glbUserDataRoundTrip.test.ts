@@ -612,7 +612,7 @@ describe('GLB userData export round-trip', () => {
     const second = new THREE.Group()
     root.add(first)
     first.add(second)
-    const sourceObjects = [root, first, second]
+    const sourceObjects: THREE.Object3D[] = [root, first, second]
     const sourceUuids = sourceObjects.map((object) => object.uuid)
 
     const clone = cloneModelRootForExport(root)

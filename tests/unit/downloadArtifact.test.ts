@@ -190,17 +190,11 @@ describe('BrowserDownloadPort', () => {
   })
 
   it('retries only unfinished cleanup after a partial release failure', async () => {
-    const removeError = new Error('anchor removal failed once')
+    const clickTask = deferred()
     const revokeError = new Error('URL revocation failed once')
-    let removeAttempts = 0
     let revokeAttempts = 0
     const fixture = environment({
-      remove: () => {
-        removeAttempts += 1
-        if (removeAttempts === 1) {
-          throw removeError
-        }
-      },
+      afterClickTask: () => clickTask.promise,
       revokeObjectURL: () => {
         revokeAttempts += 1
         if (revokeAttempts === 1) {
@@ -209,18 +203,19 @@ describe('BrowserDownloadPort', () => {
       },
     })
     const port = new BrowserDownloadPort(fixture.environment)
+    const download = port.download(artifact(), token)
+    await Promise.resolve()
 
-    await expect(port.download(artifact(), token)).rejects.toEqual(
-      expect.objectContaining({
-        name: 'AggregateError',
-        errors: [removeError, revokeError],
-      }),
-    )
-
+    expect(() => port.dispose()).toThrow(revokeError)
     expect(() => port.dispose()).not.toThrow()
     port.dispose()
 
-    expect(fixture.remove).toHaveBeenCalledTimes(2)
+    expect(fixture.remove).toHaveBeenCalledTimes(1)
+    expect(fixture.revokeObjectURL).toHaveBeenCalledTimes(2)
+
+    clickTask.resolve()
+    await download
+    expect(fixture.remove).toHaveBeenCalledTimes(1)
     expect(fixture.revokeObjectURL).toHaveBeenCalledTimes(2)
   })
 

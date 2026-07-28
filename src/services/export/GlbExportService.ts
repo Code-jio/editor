@@ -4,7 +4,7 @@ import type { GLTFExporterOptions } from 'three/addons/exporters/GLTFExporter.js
 import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js'
 
 import {
-  resolveExportModels,
+  createExportModelSnapshot,
   runExportPreflight,
 } from './exportPreflight'
 import type {
@@ -52,15 +52,16 @@ export class ExportGenerationError extends Error {
   }
 }
 
-function pairedMetadataIsEqual(
+function preserveCloneIdentityAndValidateMetadata(
   source: THREE.Object3D,
   clone: THREE.Object3D,
-): boolean {
+): void {
   const pending: Array<readonly [THREE.Object3D, THREE.Object3D]> = [
     [source, clone],
   ]
   const visitedSource = new Set<THREE.Object3D>()
   const visitedClone = new Set<THREE.Object3D>()
+  const sourceUuids = new Set<string>()
 
   while (pending.length > 0) {
     const pair = pending.pop()
@@ -77,10 +78,19 @@ function pairedMetadataIsEqual(
         userDataCodec.normalize(cloneObject.userData),
       )
     ) {
-      return false
+      throw new Error(
+        'The export clone did not preserve a one-to-one model hierarchy.',
+      )
+    }
+    if (sourceUuids.has(sourceObject.uuid)) {
+      throw new Error(
+        'The source model contains duplicate object UUIDs.',
+      )
     }
     visitedSource.add(sourceObject)
     visitedClone.add(cloneObject)
+    sourceUuids.add(sourceObject.uuid)
+    cloneObject.uuid = sourceObject.uuid
 
     for (
       let index = sourceObject.children.length - 1;
@@ -90,13 +100,13 @@ function pairedMetadataIsEqual(
       const sourceChild = sourceObject.children[index]
       const cloneChild = cloneObject.children[index]
       if (sourceChild === undefined || cloneChild === undefined) {
-        return false
+        throw new Error(
+          'The export clone did not preserve model child order.',
+        )
       }
       pending.push([sourceChild, cloneChild])
     }
   }
-
-  return true
 }
 
 function containsSkinnedMesh(root: THREE.Object3D): boolean {
@@ -176,9 +186,7 @@ export function cloneModelRootForExport(
   const clone = containsSkinnedMesh(root)
     ? SkeletonUtils.clone(root)
     : cloneHierarchyIteratively(root)
-  if (!pairedMetadataIsEqual(root, clone)) {
-    throw new Error('The export clone did not preserve model metadata.')
-  }
+  preserveCloneIdentityAndValidateMetadata(root, clone)
   return clone
 }
 
@@ -222,19 +230,13 @@ export class GlbExportService implements GlbExportServiceContract {
 
   async export(request: ExportRequest): Promise<ExportArtifact> {
     this.assertTokenCurrent(request.token)
-    const preflight = this.preflight(request.scope)
+    const snapshot = createExportModelSnapshot(
+      this.source,
+      request.scope,
+    )
+    const { models, preflight } = snapshot
     if (!preflight.canExport) {
       throw new ExportPreflightError(preflight)
-    }
-
-    const models = resolveExportModels(this.source, request.scope)
-    if (
-      models.length !== preflight.modelIds.length ||
-      models.some(
-        (model, index) => model.modelId !== preflight.modelIds[index],
-      )
-    ) {
-      throw new Error('The export scope changed after preflight.')
     }
 
     const exportedRevisions = new Map(
