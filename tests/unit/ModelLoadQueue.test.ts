@@ -5,6 +5,7 @@ import {
   OperationCancelled,
   type ImportContext,
   type LoadQueueExecutor,
+  type QueueCleanupDiagnostic,
 } from '@/services/import/ModelLoadQueue'
 import type {
   ResourceAttempt,
@@ -182,6 +183,12 @@ function getItem(
   }
 
   return item
+}
+
+function getCleanupDiagnostics(
+  queue: ModelLoadQueue,
+): readonly QueueCleanupDiagnostic[] {
+  return queue.getDiagnostics()
 }
 
 function containsFile(value: unknown, visited = new WeakSet<object>()): boolean {
@@ -663,5 +670,343 @@ describe('ModelLoadQueue', () => {
     expect(() => queue.appendBatch(bundle)).toThrow(
       'ModelLoadQueue has been disposed',
     )
+  })
+
+  it('best-effort rolls back every possibly retained reference and preserves the retain error', () => {
+    const { registry, createBundle } = createRegistryHarness()
+    const bundle = createBundle(['first.glb', 'second.gltf', 'third.obj'])
+    const controlled = createControlledExecutor()
+    const queue = createQueue(registry, controlled.executor)
+    const originalRetain = registry.retain.bind(registry)
+    const originalRelease = registry.releaseReference.bind(registry)
+    const retainError = new Error('retain second failed')
+    const cleanupError = new Error('release first failed')
+    let retainCallCount = 0
+    let failFirstCleanup = true
+
+    vi.spyOn(registry, 'retain').mockImplementation(
+      (bundleId, referenceId) => {
+        retainCallCount += 1
+        if (retainCallCount === 2) {
+          throw retainError
+        }
+        return originalRetain(bundleId, referenceId)
+      },
+    )
+    const releaseReference = vi
+      .spyOn(registry, 'releaseReference')
+      .mockImplementation((bundleId, referenceId, options) => {
+        if (referenceId === 'queue-1' && failFirstCleanup) {
+          failFirstCleanup = false
+          throw cleanupError
+        }
+        originalRelease(bundleId, referenceId, options)
+      })
+
+    let thrown: unknown
+    try {
+      queue.appendBatch(bundle)
+    } catch (error) {
+      thrown = error
+    }
+
+    expect(thrown).toBeInstanceOf(AggregateError)
+    expect((thrown as AggregateError).errors).toEqual([
+      retainError,
+      cleanupError,
+    ])
+    expect((thrown as AggregateError & { cause?: unknown }).cause).toBe(
+      retainError,
+    )
+    expect(
+      releaseReference.mock.calls.map(([, referenceId]) => referenceId),
+    ).toEqual(['queue-1', 'queue-2'])
+    expect(queue.getSnapshot()).toEqual([])
+    expect(getCleanupDiagnostics(queue)).toEqual([
+      expect.objectContaining({
+        code: 'RESOURCE_RELEASE_FAILED',
+        stage: 'append-rollback',
+        queueItemId: 'queue-1',
+        technicalMessage: 'release first failed',
+      }),
+    ])
+
+    queue.dispose()
+    expect(registry.get(bundle.bundleId)).toBeUndefined()
+  })
+
+  it('continues cancelPending cleanup after every release failure and records diagnostics', async () => {
+    const { registry, createBundle } = createRegistryHarness()
+    const bundle = createBundle(['active.glb', 'second.gltf', 'third.obj'])
+    const controlled = createControlledExecutor()
+    const queue = createQueue(registry, controlled.executor)
+    const originalRelease = registry.releaseReference.bind(registry)
+    let releasesMayFail = true
+    const releaseReference = vi
+      .spyOn(registry, 'releaseReference')
+      .mockImplementation((bundleId, referenceId, options) => {
+        if (releasesMayFail && referenceId !== 'queue-1') {
+          throw new Error(`release ${referenceId} failed`)
+        }
+        originalRelease(bundleId, referenceId, options)
+      })
+
+    queue.appendBatch(bundle)
+    const active = await controlled.waitForCall(0)
+
+    expect(() => queue.cancelPending()).not.toThrow()
+    expect(queue.getSnapshot().map((item) => item.status)).toEqual([
+      'loading',
+      'cancelled',
+      'cancelled',
+    ])
+    expect(
+      releaseReference.mock.calls.map(([, referenceId]) => referenceId),
+    ).toEqual(['queue-2', 'queue-3'])
+    expect(
+      getCleanupDiagnostics(queue).map((diagnostic) => diagnostic.stage),
+    ).toEqual(['cancel-pending', 'cancel-pending'])
+
+    releasesMayFail = false
+    queue.dispose()
+    active.gate.reject(new OperationCancelled())
+    await active.finished
+    await flushQueueContinuation()
+    expect(registry.get(bundle.bundleId)).toBeUndefined()
+  })
+
+  it('removes queue history even when release fails and retries the owned reference later', async () => {
+    const { registry, createBundle } = createRegistryHarness()
+    const bundle = createBundle(['active.glb', 'remove.obj'])
+    const controlled = createControlledExecutor()
+    const queue = createQueue(registry, controlled.executor)
+    const originalRelease = registry.releaseReference.bind(registry)
+    let releaseMayFail = true
+    vi.spyOn(registry, 'releaseReference').mockImplementation(
+      (bundleId, referenceId, options) => {
+        if (releaseMayFail && referenceId === 'queue-2') {
+          throw new Error('remove release failed')
+        }
+        originalRelease(bundleId, referenceId, options)
+      },
+    )
+
+    const result = queue.appendBatch(bundle)
+    const active = await controlled.waitForCall(0)
+
+    expect(() => queue.remove(result.queuedItemIds[1]!)).not.toThrow()
+    expect(queue.getSnapshot().map((item) => item.queueItemId)).toEqual([
+      result.queuedItemIds[0],
+    ])
+    expect(getCleanupDiagnostics(queue)).toContainEqual(
+      expect.objectContaining({
+        stage: 'remove',
+        queueItemId: result.queuedItemIds[1],
+      }),
+    )
+
+    releaseMayFail = false
+    const idle = waitForIdle(queue)
+    active.gate.resolve()
+    await idle
+    queue.dispose()
+    expect(registry.get(bundle.bundleId)).toBeUndefined()
+  })
+
+  it('clears all non-active history despite release failures and retries pending ownership on dispose', async () => {
+    const { registry, createBundle } = createRegistryHarness()
+    const bundle = createBundle(['active.glb', 'second.gltf', 'third.obj'])
+    const controlled = createControlledExecutor()
+    const queue = createQueue(registry, controlled.executor)
+    const originalRelease = registry.releaseReference.bind(registry)
+    let releasesMayFail = true
+    const releaseReference = vi
+      .spyOn(registry, 'releaseReference')
+      .mockImplementation((bundleId, referenceId, options) => {
+        if (releasesMayFail && referenceId !== 'queue-1') {
+          throw new Error(`clear ${referenceId} failed`)
+        }
+        originalRelease(bundleId, referenceId, options)
+      })
+
+    queue.appendBatch(bundle)
+    const active = await controlled.waitForCall(0)
+
+    expect(() => queue.clearForWorkspaceReset(9)).not.toThrow()
+    expect(queue.getSnapshot().map((item) => item.queueItemId)).toEqual([
+      'queue-1',
+    ])
+    expect(
+      releaseReference.mock.calls.map(([, referenceId]) => referenceId),
+    ).toEqual(['queue-2', 'queue-3'])
+    expect(
+      getCleanupDiagnostics(queue).map((diagnostic) => diagnostic.stage),
+    ).toEqual(['workspace-reset', 'workspace-reset'])
+
+    releasesMayFail = false
+    active.gate.reject(new Error('late result'))
+    await active.finished
+    await flushQueueContinuation()
+    queue.dispose()
+    expect(registry.get(bundle.bundleId)).toBeUndefined()
+  })
+
+  it('makes dispose best-effort and retries unresolved releases on repeated calls', async () => {
+    const { registry, createBundle } = createRegistryHarness()
+    const bundle = createBundle(['active.glb', 'second.gltf', 'third.obj'])
+    const controlled = createControlledExecutor()
+    const queue = createQueue(registry, controlled.executor)
+    const originalRelease = registry.releaseReference.bind(registry)
+    let releasesMayFail = true
+    const releaseReference = vi
+      .spyOn(registry, 'releaseReference')
+      .mockImplementation((bundleId, referenceId, options) => {
+        if (releasesMayFail && referenceId !== 'queue-1') {
+          throw new Error(`dispose ${referenceId} failed`)
+        }
+        originalRelease(bundleId, referenceId, options)
+      })
+
+    queue.appendBatch(bundle)
+    const active = await controlled.waitForCall(0)
+
+    expect(() => queue.dispose()).not.toThrow()
+    expect(
+      releaseReference.mock.calls.map(([, referenceId]) => referenceId),
+    ).toEqual(['queue-2', 'queue-3'])
+    expect(
+      getCleanupDiagnostics(queue).map((diagnostic) => diagnostic.stage),
+    ).toEqual(['dispose', 'dispose'])
+
+    releasesMayFail = false
+    expect(() => queue.dispose()).not.toThrow()
+    expect(
+      releaseReference.mock.calls.filter(([, referenceId]) =>
+        referenceId === 'queue-2',
+      ),
+    ).toHaveLength(2)
+    expect(
+      releaseReference.mock.calls.filter(([, referenceId]) =>
+        referenceId === 'queue-3',
+      ),
+    ).toHaveLength(2)
+
+    active.gate.reject(new OperationCancelled())
+    await active.finished
+    await flushQueueContinuation()
+    expect(registry.get(bundle.bundleId)).toBeUndefined()
+  })
+
+  it.each([
+    {
+      label: 'success',
+      settle(call: ControlledExecution) {
+        call.gate.resolve()
+      },
+      expectedStatus: 'succeeded',
+      expectedStage: 'terminal-success',
+    },
+    {
+      label: 'cancellation',
+      settle(call: ControlledExecution) {
+        call.gate.reject(new OperationCancelled())
+      },
+      expectedStatus: 'cancelled',
+      expectedStage: 'terminal-cancel',
+    },
+  ] as const)(
+    'finishes $label and emits idle when terminal release fails',
+    async ({ settle, expectedStatus, expectedStage }) => {
+      const { registry, createBundle } = createRegistryHarness()
+      const bundle = createBundle(['terminal.glb'])
+      const controlled = createControlledExecutor()
+      const queue = createQueue(registry, controlled.executor)
+      const originalRelease = registry.releaseReference.bind(registry)
+      let releaseMayFail = true
+      vi.spyOn(registry, 'releaseReference').mockImplementation(
+        (bundleId, referenceId, options) => {
+          if (releaseMayFail) {
+            throw new Error('terminal release failed')
+          }
+          originalRelease(bundleId, referenceId, options)
+        },
+      )
+      const events: QueueEvent[] = []
+      queue.subscribe((event) => events.push(event))
+      queue.appendBatch(bundle)
+      const call = await controlled.waitForCall(0)
+
+      settle(call)
+      await call.finished
+      await flushQueueContinuation()
+
+      expect(queue.getSnapshot()[0]).toMatchObject({
+        status: expectedStatus,
+        warnings: [
+          expect.objectContaining({
+            code: 'RESOURCE_RELEASE_FAILED',
+          }),
+        ],
+      })
+      expect(events.at(-1)).toEqual({ type: 'idle' })
+      expect(getCleanupDiagnostics(queue)).toContainEqual(
+        expect.objectContaining({
+          stage: expectedStage,
+          technicalMessage: 'terminal release failed',
+        }),
+      )
+
+      releaseMayFail = false
+      queue.dispose()
+      expect(registry.get(bundle.bundleId)).toBeUndefined()
+    },
+  )
+
+  it('finishes failed state and emits idle when retryable retention notification throws', async () => {
+    const { registry, createBundle } = createRegistryHarness()
+    const bundle = createBundle(['failure.glb'])
+    const controlled = createControlledExecutor()
+    const queue = createQueue(registry, controlled.executor)
+    const originalRelease = registry.releaseReference.bind(registry)
+    let retryableNotificationMayFail = true
+    vi.spyOn(registry, 'releaseReference').mockImplementation(
+      (bundleId, referenceId, options) => {
+        if (retryableNotificationMayFail && options?.retryable === true) {
+          throw new Error('retryable notification failed')
+        }
+        originalRelease(bundleId, referenceId, options)
+      },
+    )
+    const events: QueueEvent[] = []
+    queue.subscribe((event) => events.push(event))
+    const result = queue.appendBatch(bundle)
+    const call = await controlled.waitForCall(0)
+
+    call.gate.reject(new Error('parse failed'))
+    await call.finished
+    await flushQueueContinuation()
+
+    expect(getItem(queue, result.queuedItemIds[0]!)).toMatchObject({
+      status: 'failed',
+      error: {
+        technicalMessage: 'parse failed',
+      },
+      warnings: [
+        expect.objectContaining({
+          code: 'RESOURCE_RELEASE_FAILED',
+        }),
+      ],
+    })
+    expect(events.at(-1)).toEqual({ type: 'idle' })
+    expect(getCleanupDiagnostics(queue)).toContainEqual(
+      expect.objectContaining({
+        stage: 'retain-retryable',
+        technicalMessage: 'retryable notification failed',
+      }),
+    )
+
+    retryableNotificationMayFail = false
+    queue.remove(result.queuedItemIds[0]!)
+    expect(registry.get(bundle.bundleId)).toBeUndefined()
   })
 })
