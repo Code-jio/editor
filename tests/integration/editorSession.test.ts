@@ -79,6 +79,8 @@ class FakeConfirmationGateway implements ConfirmationGateway {
   discardDirty = true
   acceptWarnings = true
   draftFailure: unknown
+  dirtyFailure: unknown
+  warningFailure: unknown
 
   async resolveDraft(
     context: DraftConfirmationContext,
@@ -94,6 +96,9 @@ class FakeConfirmationGateway implements ConfirmationGateway {
     modelIds: readonly ModelId[],
   ): Promise<boolean> {
     this.dirtyCalls.push([...modelIds])
+    if (this.dirtyFailure !== undefined) {
+      throw this.dirtyFailure
+    }
     return this.discardDirty
   }
 
@@ -101,6 +106,9 @@ class FakeConfirmationGateway implements ConfirmationGateway {
     warnings: ExportArtifact['warnings'],
   ): Promise<boolean> {
     this.warningCalls.push([...warnings])
+    if (this.warningFailure !== undefined) {
+      throw this.warningFailure
+    }
     return this.acceptWarnings
   }
 }
@@ -112,6 +120,7 @@ class FakeDownloadPort implements DownloadPort {
   }> = []
   gate: Deferred<void> | undefined
   failure: unknown
+  disposeFailure: unknown
   disposeCalls = 0
 
   async download(
@@ -129,6 +138,9 @@ class FakeDownloadPort implements DownloadPort {
 
   dispose(): void {
     this.disposeCalls += 1
+    if (this.disposeFailure !== undefined) {
+      throw this.disposeFailure
+    }
   }
 }
 
@@ -136,12 +148,17 @@ class FakeBeforeUnloadPort implements BeforeUnloadPort {
   readonly listeners = new Set<(event: BeforeUnloadEvent) => void>()
   addCalls = 0
   removeCalls = 0
+  addFailure: unknown
+  removeFailure: unknown
 
   addEventListener(
     _type: 'beforeunload',
     listener: (event: BeforeUnloadEvent) => void,
   ): void {
     this.addCalls += 1
+    if (this.addFailure !== undefined) {
+      throw this.addFailure
+    }
     this.listeners.add(listener)
   }
 
@@ -150,6 +167,9 @@ class FakeBeforeUnloadPort implements BeforeUnloadPort {
     listener: (event: BeforeUnloadEvent) => void,
   ): void {
     this.removeCalls += 1
+    if (this.removeFailure !== undefined) {
+      throw this.removeFailure
+    }
     this.listeners.delete(listener)
   }
 
@@ -358,6 +378,68 @@ describe('EditorSession transactions', () => {
     expect(harness.session.store.selectedUuid).toBe(first.uuid)
   })
 
+  it('rolls selection back when the Store commit fails and cannot apply the target draft to the old object', async () => {
+    const root = createModelRoot('SelectionTransaction')
+    const first = new THREE.Group()
+    first.name = 'OldSelection'
+    first.userData = { owner: 'old' }
+    const second = new THREE.Group()
+    second.name = 'RejectedSelection'
+    second.userData = { owner: 'target' }
+    root.add(first, second)
+    const diagnostics: unknown[] = []
+    const harness = createHarness({
+      diagnostics: (error) => diagnostics.push(error),
+    })
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'selection-transaction')
+    await waitForModels(harness.session, 1)
+    expect(
+      await harness.session.requestSelection(first.uuid as ObjectUuid),
+    ).toBe(true)
+
+    const store = harness.session.store
+    const oldDraft = JSON.parse(
+      JSON.stringify(store.userDataDraft),
+    ) as Record<string, unknown>
+    const originalSetSelection = store.setSelection
+    const originalSetDraftState = store.setDraftState
+    const setDraftState = vi.fn(originalSetDraftState)
+    store.setSelection = () => {
+      throw new Error('selection Store commit failed')
+    }
+    store.setDraftState = setDraftState
+
+    expect(
+      await harness.session.requestSelection(second.uuid as ObjectUuid),
+    ).toBe(false)
+    expect(setDraftState).not.toHaveBeenCalled()
+    expect(store.selectedUuid).toBe(first.uuid)
+    expect(store.userDataDraft).toEqual(oldDraft)
+    expect(store.feedback).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          level: 'error',
+          detail: expect.stringContaining('selection Store commit failed'),
+        }),
+      ]),
+    )
+
+    store.setSelection = originalSetSelection
+    store.setDraftState = originalSetDraftState
+    harness.session.updateStructuredUserDataDraft({ owner: 'applied-old' })
+    expect(await harness.session.applyUserDataDraft()).toBe(true)
+    expect(first.userData).toEqual({ owner: 'applied-old' })
+    expect(second.userData).toEqual({ owner: 'target' })
+    expect(diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          message: 'selection Store commit failed',
+        }),
+      ]),
+    )
+  })
+
   it('serializes selected, explicit, and all exports and rejects stale completion', async () => {
     const firstRoot = createModelRoot('ExportFirst')
     const secondRoot = createModelRoot('ExportSecond')
@@ -468,6 +550,94 @@ describe('EditorSession transactions', () => {
     expect(root.parent).toBeNull()
   })
 
+  it('disposes only failed-import resources that no committed model still owns', async () => {
+    const sharedGeometry = new THREE.BufferGeometry()
+    sharedGeometry.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute([0, 0, 0], 3),
+    )
+    sharedGeometry.setAttribute(
+      'skinIndex',
+      new THREE.Uint16BufferAttribute([0, 0, 0, 0], 4),
+    )
+    sharedGeometry.setAttribute(
+      'skinWeight',
+      new THREE.Float32BufferAttribute([1, 0, 0, 0], 4),
+    )
+    const sharedTexture = new THREE.Texture()
+    const sharedMaterial = new THREE.MeshBasicMaterial({
+      map: sharedTexture,
+    })
+    const sharedBone = new THREE.Bone()
+    const sharedSkeleton = new THREE.Skeleton([sharedBone])
+    const committedMesh = new THREE.SkinnedMesh(
+      sharedGeometry,
+      sharedMaterial,
+    )
+    committedMesh.add(sharedBone)
+    committedMesh.bind(sharedSkeleton)
+    const committedRoot = createModelRoot('CommittedResources')
+    committedRoot.add(committedMesh)
+
+    const newGeometry = new THREE.BufferGeometry()
+    const newTexture = new THREE.Texture()
+    const newMaterial = new THREE.MeshBasicMaterial({
+      map: newTexture,
+    })
+    const failedRoot = createModelRoot('FailedResources')
+    const sharingMesh = new THREE.SkinnedMesh(
+      sharedGeometry,
+      sharedMaterial,
+    )
+    sharingMesh.bind(sharedSkeleton)
+    failedRoot.add(
+      sharingMesh,
+      new THREE.Mesh(newGeometry, newMaterial),
+    )
+    // Preserve the committed parent while making registration encounter an
+    // already-owned object identity after collecting shared and new resources.
+    failedRoot.children.push(committedMesh)
+
+    const sharedDisposals = [
+      vi.spyOn(sharedGeometry, 'dispose'),
+      vi.spyOn(sharedTexture, 'dispose'),
+      vi.spyOn(sharedMaterial, 'dispose'),
+      vi.spyOn(sharedSkeleton, 'dispose'),
+    ]
+    const newDisposals = [
+      vi.spyOn(newGeometry, 'dispose'),
+      vi.spyOn(newTexture, 'dispose'),
+      vi.spyOn(newMaterial, 'dispose'),
+    ]
+    const harness = createHarness()
+    harness.adapter.enqueue(adapterResult(committedRoot))
+    harness.adapter.enqueue(adapterResult(failedRoot))
+    appendGlbs(harness.session, 'committed-resources', 'failed-resources')
+    await waitFor(
+      () =>
+        harness.session.store.queueItems.some(
+          (item) => item.status === 'failed',
+        ),
+      'The overlapping registration did not fail.',
+    )
+
+    for (const dispose of sharedDisposals) {
+      expect(dispose).not.toHaveBeenCalled()
+    }
+    for (const dispose of newDisposals) {
+      expect(dispose).toHaveBeenCalledTimes(1)
+    }
+    expect(harness.session.store.models).toHaveLength(1)
+
+    harness.session.dispose()
+    for (const dispose of sharedDisposals) {
+      expect(dispose).toHaveBeenCalledTimes(1)
+    }
+    for (const dispose of newDisposals) {
+      expect(dispose).toHaveBeenCalledTimes(1)
+    }
+  })
+
   it('prompts before unload only while dirty and disposes owned ports once', async () => {
     const root = createModelRoot('Unload')
     const harness = createHarness()
@@ -540,12 +710,116 @@ describe('EditorSession transactions', () => {
       harness.session.requestSelection(null),
     ).rejects.toThrow('confirmation failed')
     expect(harness.session.store.selectedUuid).toBe(root.uuid)
+    expect(harness.session.store.feedback).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          level: 'error',
+          detail: expect.stringContaining('confirmation failed'),
+        }),
+      ]),
+    )
 
     harness.confirmation.draftFailure = undefined
     await harness.session.applyUserDataDraft()
     harness.download.failure = new Error('download failed')
     await expect(harness.session.exportAll()).rejects.toThrow('download failed')
+    expect(harness.session.store.feedback).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          level: 'error',
+          detail: expect.stringContaining('download failed'),
+        }),
+      ]),
+    )
     expect(harness.session.store.workspacePhase).toBe('ready')
     expect(harness.session.store.models[0]?.isDirty).toBe(true)
+  })
+
+  it('reports exporter and warning-confirmation failures without changing rejection semantics', async () => {
+    const root = createModelRoot('ExportFailures')
+    root.userData = {
+      gltfExtensions: {
+        EXT_example: { enabled: true },
+      },
+    }
+    let exportFailure: unknown
+    const diagnostics: unknown[] = []
+    const harness = createHarness({
+      diagnostics: (error) => diagnostics.push(error),
+      exporter: async () => {
+        if (exportFailure !== undefined) {
+          throw exportFailure
+        }
+        return new ArrayBuffer(8)
+      },
+    })
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'export-failures')
+    await waitForModels(harness.session, 1)
+
+    harness.confirmation.warningFailure =
+      new Error('warning confirmation failed')
+    await expect(harness.session.exportAll()).rejects.toThrow(
+      'warning confirmation failed',
+    )
+    expect(harness.session.store.feedback.at(-1)).toEqual(
+      expect.objectContaining({
+        detail: expect.stringContaining('warning confirmation failed'),
+      }),
+    )
+
+    harness.confirmation.warningFailure = undefined
+    exportFailure = new Error('export generation failed')
+    await expect(harness.session.exportAll()).rejects.toThrow(
+      'GLB generation failed',
+    )
+    expect(harness.session.store.feedback.at(-1)).toEqual(
+      expect.objectContaining({
+        detail: expect.stringContaining('GLB generation failed'),
+      }),
+    )
+
+    const originalAddFeedback = harness.session.store.addFeedback
+    harness.session.store.addFeedback = () => {
+      throw new Error('feedback sink failed')
+    }
+    await expect(harness.session.exportAll()).rejects.toThrow(
+      'GLB generation failed',
+    )
+    harness.session.store.addFeedback = originalAddFeedback
+    expect(diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ message: 'feedback sink failed' }),
+      ]),
+    )
+  })
+
+  it('cleans every constructed owner when beforeunload registration fails and never removes an unregistered listener', () => {
+    const beforeUnload = new FakeBeforeUnloadPort()
+    const download = new FakeDownloadPort()
+    const primaryFailure = new Error('beforeunload registration failed')
+    const cleanupFailure = new Error('download cleanup failed')
+    beforeUnload.addFailure = primaryFailure
+    download.disposeFailure = cleanupFailure
+
+    let thrown: unknown
+    try {
+      createEditorSession({
+        pinia: createPinia(),
+        beforeUnload,
+        download,
+      })
+    } catch (error: unknown) {
+      thrown = error
+    }
+
+    expect(thrown).toBeInstanceOf(AggregateError)
+    expect((thrown as AggregateError).errors).toEqual(
+      expect.arrayContaining([primaryFailure, cleanupFailure]),
+    )
+    expect(download.disposeCalls).toBe(1)
+    expect(beforeUnload.addCalls).toBe(1)
+    expect(beforeUnload.removeCalls).toBe(0)
+    expect(beforeUnload.listeners.size).toBe(0)
   })
 })
