@@ -24,27 +24,74 @@ export interface ModelImportAdapter {
   parse(input: AdapterInput): Promise<AdapterResult>
 }
 
-const loaderOwnedObjectUrls = new WeakMap<
-  THREE.LoadingManager,
-  Set<string>
->()
-
-export function registerLoaderOwnedObjectUrl(
-  manager: THREE.LoadingManager,
-  url: string,
-): void {
-  let urls = loaderOwnedObjectUrls.get(manager)
-  if (urls === undefined) {
-    urls = new Set()
-    loaderOwnedObjectUrls.set(manager, urls)
-  }
-  urls.add(url)
+interface LoaderObjectUrlProvenanceState {
+  readonly declaredUris: ReadonlySet<string>
+  readonly observedUrls: Set<string>
+  readonly consumedInternalUrls: Set<string>
+  readonly revokedInternalUrls: Set<string>
 }
 
-export function clearLoaderOwnedObjectUrls(
+export interface LoaderObjectUrlProvenance {
+  observeCreated(url: string): void
+  observeRevoked(url: string): void
+  listUnrevokedConsumedUrls(): readonly string[]
+  dispose(): void
+}
+
+const loaderObjectUrlProvenance = new WeakMap<
+  THREE.LoadingManager,
+  LoaderObjectUrlProvenanceState
+>()
+
+export function beginLoaderObjectUrlProvenance(
   manager: THREE.LoadingManager,
-): void {
-  loaderOwnedObjectUrls.delete(manager)
+  declaredUris: ReadonlySet<string>,
+): LoaderObjectUrlProvenance {
+  if (loaderObjectUrlProvenance.has(manager)) {
+    throw new Error(
+      'Object URL provenance is already active for this LoadingManager.',
+    )
+  }
+
+  const state: LoaderObjectUrlProvenanceState = {
+    declaredUris,
+    observedUrls: new Set(),
+    consumedInternalUrls: new Set(),
+    revokedInternalUrls: new Set(),
+  }
+  loaderObjectUrlProvenance.set(manager, state)
+  let disposed = false
+
+  return {
+    observeCreated(url) {
+      if (!disposed) {
+        state.observedUrls.add(url)
+      }
+    },
+    observeRevoked(url) {
+      if (!disposed && state.consumedInternalUrls.has(url)) {
+        state.revokedInternalUrls.add(url)
+      }
+    },
+    listUnrevokedConsumedUrls() {
+      if (disposed) {
+        return []
+      }
+      return [...state.consumedInternalUrls].filter(
+        (url) => !state.revokedInternalUrls.has(url),
+      )
+    },
+    dispose() {
+      if (disposed) {
+        return
+      }
+      disposed = true
+      loaderObjectUrlProvenance.delete(manager)
+      state.observedUrls.clear()
+      state.consumedInternalUrls.clear()
+      state.revokedInternalUrls.clear()
+    },
+  }
 }
 
 export function resolveAdapterUrl(
@@ -52,8 +99,15 @@ export function resolveAdapterUrl(
   attempt: ResourceAttempt,
   url: string,
 ): string {
-  if (loaderOwnedObjectUrls.get(manager)?.has(url) === true) {
-    return url
+  const provenance = loaderObjectUrlProvenance.get(manager)
+  if (provenance !== undefined) {
+    if (provenance.declaredUris.has(url)) {
+      return attempt.resolve(url)
+    }
+    if (provenance.observedUrls.has(url)) {
+      provenance.consumedInternalUrls.add(url)
+      return url
+    }
   }
   return attempt.resolve(url)
 }
