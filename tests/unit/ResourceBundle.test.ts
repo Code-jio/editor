@@ -749,6 +749,58 @@ describe('ResourceBundle dependency resolution', () => {
     expect(() => bundle.createAttempt(mainFile)).toThrow(/released/i)
   })
 
+  it('releases every attempt and clears indexes when attempt disposal throws', () => {
+    const files = [
+      createFile('model.gltf'),
+      createFile('mesh.bin'),
+    ]
+    const { bundle, revokeObjectURL } = createHarness(files)
+    const mainFile = bundle.listMainFiles()[0]!
+    const firstAttempt = bundle.createAttempt(mainFile)
+    const secondAttempt = bundle.createAttempt(mainFile)
+    firstAttempt.resolve('mesh.bin')
+    secondAttempt.resolve('mesh.bin')
+    const firstDispose = firstAttempt.dispose.bind(firstAttempt)
+    const secondDispose = secondAttempt.dispose.bind(secondAttempt)
+    const firstFailure = new Error('first attempt cleanup failed')
+    const secondFailure = new Error('second attempt cleanup failed')
+    const firstDisposeSpy = vi
+      .spyOn(firstAttempt, 'dispose')
+      .mockImplementation(() => {
+        firstDispose()
+        throw firstFailure
+      })
+    const secondDisposeSpy = vi
+      .spyOn(secondAttempt, 'dispose')
+      .mockImplementation(() => {
+        secondDispose()
+        throw secondFailure
+      })
+
+    let releaseError: unknown
+    try {
+      bundle.release()
+    } catch (error) {
+      releaseError = error
+    }
+
+    expect(releaseError).toBeInstanceOf(AggregateError)
+    expect((releaseError as AggregateError).errors).toEqual([
+      firstFailure,
+      secondFailure,
+    ])
+    expect(firstDisposeSpy).toHaveBeenCalledTimes(1)
+    expect(secondDisposeSpy).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURL).toHaveBeenCalledTimes(2)
+    expect(bundle.listMainFiles()).toEqual([])
+    expect(() => bundle.createAttempt(mainFile)).toThrow(/released/i)
+
+    expect(() => bundle.release()).not.toThrow()
+    expect(firstDisposeSpy).toHaveBeenCalledTimes(1)
+    expect(secondDisposeSpy).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURL).toHaveBeenCalledTimes(2)
+  })
+
   it('does not let a released bundle use an old queue-facing descriptor to read a File', () => {
     const { bundle, readAsText } = createHarness([
       createFile('model.gltf', {
@@ -967,20 +1019,25 @@ describe('ResourceBundleRegistry', () => {
       throw new Error('Expected a supported bundle')
     }
     const { bundle } = result
-    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
-    attempt.resolve('mesh.bin')
+    const mainFile = bundle.listMainFiles()[0]!
+    const firstAttempt = bundle.createAttempt(mainFile)
+    const secondAttempt = bundle.createAttempt(mainFile)
+    firstAttempt.resolve('mesh.bin')
+    secondAttempt.resolve('mesh.bin')
     registry.retain(bundle.bundleId, 'queue-1')
-    revokeObjectURL.mockImplementation(() => {
-      throw new Error('browser revoke failed')
+    revokeObjectURL.mockImplementationOnce(() => {
+      throw new Error('first browser revoke failed')
     })
 
     expect(() => {
       registry.releaseReference(bundle.bundleId, 'queue-1')
     }).not.toThrow()
     expect(registry.get(bundle.bundleId)).toBeUndefined()
+    expect(() => firstAttempt.readMainAsText()).toThrow(/disposed/i)
+    expect(() => secondAttempt.readMainAsText()).toThrow(/disposed/i)
 
     registry.releaseReference(bundle.bundleId, 'queue-1')
-    expect(revokeObjectURL).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURL).toHaveBeenCalledTimes(2)
   })
 
   it('disposes every entry best-effort and keeps failed ownership retryable', () => {
