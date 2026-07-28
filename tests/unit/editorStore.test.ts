@@ -325,16 +325,30 @@ describe('editor DTO store', () => {
     const sourceRoot = sourceTree[0]
     const sourceLeaf = getDeepestSceneTreeNode(sourceTree)
 
-    store.setSceneTree(sourceTree)
+    try {
+      store.setSceneTree(sourceTree)
+    } catch (error) {
+      throw new Error('setSceneTree must handle 5,000 levels', {
+        cause: error,
+      })
+    }
 
     sourceRoot!.label = 'mutated root'
     sourceLeaf!.label = 'mutated leaf'
-    const storedLeaf = getDeepestSceneTreeNode(store.sceneTree)
+    let storedLeaf: SceneTreeNodeDto | undefined
+
+    try {
+      storedLeaf = getDeepestSceneTreeNode(store.sceneTree)
+    } catch (error) {
+      throw new Error('stored scene tree must remain iteratively readable', {
+        cause: error,
+      })
+    }
 
     expect(store.sceneTree[0]?.label).toBe('Node 0')
     expect(storedLeaf?.label).toBe('Node 4999')
-    expect(store.sceneTree[0]).not.toBe(sourceRoot)
-    expect(storedLeaf).not.toBe(sourceLeaf)
+    expect(store.sceneTree[0] !== sourceRoot).toBe(true)
+    expect(storedLeaf !== sourceLeaf).toBe(true)
   })
 
   it('implements every workspace operation-availability matrix row', () => {

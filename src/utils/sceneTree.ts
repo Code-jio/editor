@@ -32,6 +32,15 @@ interface ProjectionFrame {
   visited: Set<ModelRecord['root']>
 }
 
+interface SearchFrame {
+  node: SceneTreeNodeDto
+  isExit: boolean
+}
+
+function normalizeSearchText(value: string): string {
+  return value.toLowerCase()
+}
+
 function getObjectType(object: ModelRecord['root']): string {
   const type = object.type.trim()
   return type.length > 0 ? type : 'Object3D'
@@ -43,7 +52,7 @@ function getBaseLabel(object: ModelRecord['root']): string {
 }
 
 function getRootIdentity(model: Readonly<ModelRecord>): string {
-  return getBaseLabel(model.root).toLocaleLowerCase()
+  return normalizeSearchText(getBaseLabel(model.root))
 }
 
 function getRootLabels(
@@ -76,9 +85,9 @@ function createSearchableText(
   sourceName: string,
   userDataKeys: readonly string[],
 ): string {
-  return [label, objectType, sourceName, ...userDataKeys]
-    .join(' ')
-    .toLocaleLowerCase()
+  return normalizeSearchText(
+    [label, objectType, sourceName, ...userDataKeys].join(' '),
+  )
 }
 
 function createObjectNode(frame: ProjectionFrame): SceneTreeNodeDto {
@@ -199,41 +208,29 @@ export function searchSceneTree(
   nodes: readonly SceneTreeNodeDto[],
   query: string,
 ): SceneTreeSearchResult {
-  const normalizedQuery = query.trim().toLocaleLowerCase()
+  const normalizedQuery = normalizeSearchText(query.trim())
   const matchedKeys = new Set<string>()
   const visibleKeys = new Set<string>()
   const expandedKeys = new Set<string>()
-  const parentKeys = new Map<string, string | undefined>()
   const pending = [...nodes].reverse()
 
-  while (pending.length > 0) {
-    const node = pending.pop()
-
-    if (node === undefined) {
-      continue
-    }
-
-    parentKeys.set(node.key, node.parentKey)
-
-    if (
-      normalizedQuery.length > 0
-      && node.searchableText.includes(normalizedQuery)
-    ) {
-      matchedKeys.add(node.key)
-    }
-
-    for (let index = node.children.length - 1; index >= 0; index -= 1) {
-      const child = node.children[index]
-
-      if (child !== undefined) {
-        pending.push(child)
-      }
-    }
-  }
-
   if (normalizedQuery.length === 0) {
-    for (const key of parentKeys.keys()) {
-      visibleKeys.add(key)
+    while (pending.length > 0) {
+      const node = pending.pop()
+
+      if (node === undefined) {
+        continue
+      }
+
+      visibleKeys.add(node.key)
+
+      for (let index = node.children.length - 1; index >= 0; index -= 1) {
+        const child = node.children[index]
+
+        if (child !== undefined) {
+          pending.push(child)
+        }
+      }
     }
 
     return {
@@ -243,14 +240,58 @@ export function searchSceneTree(
     }
   }
 
-  for (const matchedKey of matchedKeys) {
-    visibleKeys.add(matchedKey)
-    let parentKey = parentKeys.get(matchedKey)
+  const searchFrames: SearchFrame[] = pending.map((node) => ({
+    node,
+    isExit: false,
+  }))
 
-    while (parentKey !== undefined) {
-      visibleKeys.add(parentKey)
-      expandedKeys.add(parentKey)
-      parentKey = parentKeys.get(parentKey)
+  while (searchFrames.length > 0) {
+    const frame = searchFrames.pop()
+
+    if (frame === undefined) {
+      continue
+    }
+
+    if (!frame.isExit) {
+      searchFrames.push({
+        node: frame.node,
+        isExit: true,
+      })
+
+      for (
+        let index = frame.node.children.length - 1;
+        index >= 0;
+        index -= 1
+      ) {
+        const child = frame.node.children[index]
+
+        if (child !== undefined) {
+          searchFrames.push({
+            node: child,
+            isExit: false,
+          })
+        }
+      }
+
+      continue
+    }
+
+    const isDirectMatch =
+      frame.node.searchableText.includes(normalizedQuery)
+    const hasMatchingDescendant = frame.node.children.some(
+      (child) => visibleKeys.has(child.key),
+    )
+
+    if (isDirectMatch) {
+      matchedKeys.add(frame.node.key)
+    }
+
+    if (isDirectMatch || hasMatchingDescendant) {
+      visibleKeys.add(frame.node.key)
+    }
+
+    if (hasMatchingDescendant) {
+      expandedKeys.add(frame.node.key)
     }
   }
 
