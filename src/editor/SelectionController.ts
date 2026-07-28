@@ -131,11 +131,16 @@ export class SelectionController {
         const helper = new THREE.BoxHelper(object, 0x35c9ff)
         helper.name = SELECTION_HELPER_NAME
         helper.layers.set(HELPER_LAYER)
-        this.options.helperLayer.add(helper)
         this.helper = helper
+        this.options.helperLayer.add(helper)
       } catch (error: unknown) {
         firstError ??= error
         this.selectedUuid = null
+        try {
+          this.removeHelper()
+        } catch (cleanupError: unknown) {
+          firstError ??= cleanupError
+        }
       }
     }
 
