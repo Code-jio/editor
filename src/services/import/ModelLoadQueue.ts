@@ -477,6 +477,7 @@ export class ModelLoadQueue {
     }
 
     this.#workspaceGeneration = nextGeneration
+    this.#retryPendingReleases('workspace-reset')
     const activeItem = this.#activeItem
 
     if (activeItem !== null) {
@@ -697,6 +698,7 @@ export class ModelLoadQueue {
       item.activeOperationId = null
       this.#clearActiveIdentity(item)
       this.#releaseReference(item, 'terminal-cancel')
+      this.#retryPendingReleases('terminal-cancel')
       this.#emitItemUpdated(item)
       return
     }
@@ -720,6 +722,7 @@ export class ModelLoadQueue {
     item.activeOperationId = null
     this.#clearActiveIdentity(item)
     this.#releaseReference(item, 'terminal-success')
+    this.#retryPendingReleases('terminal-success')
     this.#emitItemUpdated(item)
   }
 
