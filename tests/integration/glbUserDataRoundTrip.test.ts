@@ -683,7 +683,7 @@ describe('GLB userData export round-trip', () => {
       'DeepLeafMesh',
     ) as THREE.SkinnedMesh | undefined
 
-    expect(exportedBone?.isBone).toBe(true)
+    expect(exportedBone).toBeInstanceOf(THREE.Bone)
     expect(exportedBone?.uuid).toBe(sourceBoneUuid)
     expect(exportedMesh?.uuid).toBe(sourceMeshUuid)
     expect(exportedMesh?.skeleton).not.toBe(sourceSkeleton)
@@ -747,7 +747,8 @@ describe('GLB userData export round-trip', () => {
       root.add(mesh)
       if (replaceBoneClone) {
         root.add(bone)
-        bone.clone = (() => new THREE.Group()) as typeof bone.clone
+        bone.clone = (() =>
+          new THREE.Group()) as unknown as typeof bone.clone
       }
       mesh.bind(
         new THREE.Skeleton([bone]),
