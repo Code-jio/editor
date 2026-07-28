@@ -422,19 +422,42 @@ describe('ResourceBundle dependency resolution', () => {
     expect(createObjectURL).toHaveBeenCalledWith(files[1])
   })
 
-  it('passes a data URI through without creating a Blob URL', () => {
+  it('passes ordinary data URIs through without creating a Blob URL', () => {
     const { bundle, createObjectURL } = createHarness([
       createFile('model.gltf'),
     ])
     const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
-    const dataUri = 'data:application/octet-stream;base64,AA=='
 
-    expect(attempt.resolve(dataUri)).toBe(dataUri)
+    expect(attempt.resolve('data:text/plain,hello%20world')).toBe(
+      'data:text/plain,hello%20world',
+    )
     expect(attempt.resolve('data:,')).toBe('data:,')
     expect(createObjectURL).not.toHaveBeenCalled()
   })
 
-  it.each(['data:not-a-data-uri', 'data:text/plain;base64'])(
+  it.each([
+    'data:application/octet-stream;base64,AA==',
+    'data:text/plain;base64,SGVsbG8%3D',
+    'data:text/plain;base64,SGVs%0AbG8=',
+    'data:;BASE64,',
+  ])('passes a valid base64 data URI %s unchanged', (requestUrl) => {
+    const { bundle, createObjectURL } = createHarness([
+      createFile('model.gltf'),
+    ])
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+
+    expect(attempt.resolve(requestUrl)).toBe(requestUrl)
+    expect(createObjectURL).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    'data:not-a-data-uri',
+    'data:text/plain;base64',
+    'data:text/plain;base64,%%%',
+    'data:text/plain;base64,SGVsbG8===',
+    'data:text/plain;base64,SGVsbG8',
+    'data:text/plain;base64,SGVsbG8%ZZ',
+  ])(
     'blocks an invalid data URI %s before local fallback',
     (requestUrl) => {
       const { bundle, createObjectURL } = createHarness([
@@ -544,6 +567,8 @@ describe('ResourceBundleRegistry', () => {
   function createRegistry() {
     let nextBundle = 0
     let nextBatch = 0
+    const createObjectURL = vi.fn(() => 'blob:registry/1')
+    const revokeObjectURL = vi.fn()
     const registry = new ResourceBundleRegistry({
       batchIdFactory: () => {
         nextBatch += 1
@@ -558,12 +583,16 @@ describe('ResourceBundleRegistry', () => {
         readAsText: (file) => file.text(),
       },
       objectUrls: {
-        createObjectURL: vi.fn(() => 'blob:registry/1'),
-        revokeObjectURL: vi.fn(),
+        createObjectURL,
+        revokeObjectURL,
       },
     })
 
-    return { registry }
+    return {
+      createObjectURL,
+      registry,
+      revokeObjectURL,
+    }
   }
 
   it('does not register a dependency-only or unsupported batch', () => {
@@ -645,6 +674,31 @@ describe('ResourceBundleRegistry', () => {
     registry.retain(bundle.bundleId, 'queue-2')
     registry.releaseReference(bundle.bundleId, 'queue-2')
     expect(registry.get(bundle.bundleId)).toBeUndefined()
+  })
+
+  it('revokes attempt URLs and disables readers through final reference release', () => {
+    const { createObjectURL, registry, revokeObjectURL } = createRegistry()
+    const result = registry.create([
+      createFile('model.gltf'),
+      createFile('mesh.bin'),
+    ])
+    if (!result.ok) {
+      throw new Error('Expected a supported bundle')
+    }
+    const { bundle } = result
+    registry.retain(bundle.bundleId, 'queue-1')
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+    const objectUrl = attempt.resolve('mesh.bin')
+
+    registry.releaseReference(bundle.bundleId, 'queue-1')
+    registry.releaseReference(bundle.bundleId, 'queue-1')
+
+    expect(registry.get(bundle.bundleId)).toBeUndefined()
+    expect(createObjectURL).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1)
+    expect(revokeObjectURL).toHaveBeenCalledWith(objectUrl)
+    expect(() => attempt.readMainAsText()).toThrow(/disposed/i)
+    expect(() => attempt.resolve('mesh.bin')).toThrow(/disposed/i)
   })
 
   it('makes retain and release transitions idempotent', () => {
