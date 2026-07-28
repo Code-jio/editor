@@ -9,7 +9,9 @@ import type {
   FileDescriptorDto,
   LoadPhase,
   LoadQueueItem,
+  ModelId,
   ModelSource,
+  ObjectUuid,
   OperationToken,
   QueueEvent,
   QueueItemId,
@@ -134,20 +136,96 @@ function copyQueueItem(item: LoadQueueItem): Readonly<LoadQueueItem> {
   })
 }
 
-function isEditorError(value: unknown): value is EditorError {
+function captureErrorScope(
+  value: unknown,
+): EditorError['scope'] | null {
   if (value === null || typeof value !== 'object') {
-    return false
+    return null
   }
 
-  const candidate = value as Partial<EditorError>
-  return (
-    typeof candidate.code === 'string'
-    && candidate.severity === 'blocking'
-    && candidate.scope !== undefined
-    && typeof candidate.scope === 'object'
-    && typeof candidate.userMessage === 'string'
-    && typeof candidate.recoverable === 'boolean'
-  )
+  try {
+    const kind: unknown = Reflect.get(value, 'kind')
+
+    if (kind === 'workspace') {
+      return { kind }
+    }
+    if (kind === 'queue-item') {
+      const queueItemId: unknown = Reflect.get(value, 'queueItemId')
+      return typeof queueItemId === 'string'
+        ? { kind, queueItemId: queueItemId as QueueItemId }
+        : null
+    }
+    if (kind === 'model') {
+      const modelId: unknown = Reflect.get(value, 'modelId')
+      return typeof modelId === 'string'
+        ? { kind, modelId: modelId as ModelId }
+        : null
+    }
+    if (kind === 'object') {
+      const modelId: unknown = Reflect.get(value, 'modelId')
+      const uuid: unknown = Reflect.get(value, 'uuid')
+      return typeof modelId === 'string' && typeof uuid === 'string'
+        ? {
+            kind,
+            modelId: modelId as ModelId,
+            uuid: uuid as ObjectUuid,
+          }
+        : null
+    }
+  } catch {
+    return null
+  }
+
+  return null
+}
+
+function captureEditorError(value: unknown): EditorError | null {
+  if (value === null || typeof value !== 'object') {
+    return null
+  }
+
+  try {
+    const code: unknown = Reflect.get(value, 'code')
+    const severity: unknown = Reflect.get(value, 'severity')
+    const scope = captureErrorScope(Reflect.get(value, 'scope'))
+    const userMessage: unknown = Reflect.get(value, 'userMessage')
+    const recoverable: unknown = Reflect.get(value, 'recoverable')
+    const technicalMessage: unknown =
+      Reflect.get(value, 'technicalMessage')
+    const resourcePath: unknown = Reflect.get(value, 'resourcePath')
+
+    if (
+      typeof code !== 'string'
+      || severity !== 'blocking'
+      || scope === null
+      || typeof userMessage !== 'string'
+      || typeof recoverable !== 'boolean'
+    ) {
+      return null
+    }
+
+    return {
+      code: code as EditorError['code'],
+      severity,
+      scope,
+      userMessage,
+      ...(typeof technicalMessage === 'string'
+        ? { technicalMessage }
+        : {}),
+      ...(typeof resourcePath === 'string' ? { resourcePath } : {}),
+      recoverable,
+    }
+  } catch {
+    return null
+  }
+}
+
+function isOperationCancelled(value: unknown): boolean {
+  try {
+    return value instanceof OperationCancelled
+  } catch {
+    return false
+  }
 }
 
 function getTechnicalMessage(error: unknown): string {
@@ -181,11 +259,9 @@ function toEditorError(
   error: unknown,
   item: LoadQueueItem,
 ): EditorError {
-  if (isEditorError(error)) {
-    return {
-      ...error,
-      scope: { ...error.scope },
-    }
+  const capturedError = captureEditorError(error)
+  if (capturedError !== null) {
+    return capturedError
   }
 
   return {
@@ -424,10 +500,12 @@ export class ModelLoadQueue {
 
     this.#items = activeItem === null ? [] : [activeItem]
 
-    if (activeItem === null) {
+    if (activeItem === null && this.#pumpPromise === null) {
       this.#emit({ type: 'idle' })
     } else {
-      this.#emitItemUpdated(activeItem)
+      if (activeItem !== null) {
+        this.#emitItemUpdated(activeItem)
+      }
     }
   }
 
@@ -610,13 +688,14 @@ export class ModelLoadQueue {
 
     if (
       isStale
-      || (failed && failure instanceof OperationCancelled)
+      || (failed && isOperationCancelled(failure))
     ) {
       item.status = 'cancelled'
       item.phase = 'finished'
       item.progress = null
       item.error = null
       item.activeOperationId = null
+      this.#clearActiveIdentity(item)
       this.#releaseReference(item, 'terminal-cancel')
       this.#emitItemUpdated(item)
       return
@@ -628,6 +707,7 @@ export class ModelLoadQueue {
       item.progress = null
       item.error = toEditorError(failure, item)
       item.activeOperationId = null
+      this.#clearActiveIdentity(item)
       this.#retainRetryableReference(item)
       this.#emitItemUpdated(item)
       return
@@ -638,6 +718,7 @@ export class ModelLoadQueue {
     item.progress = 1
     item.error = null
     item.activeOperationId = null
+    this.#clearActiveIdentity(item)
     this.#releaseReference(item, 'terminal-success')
     this.#emitItemUpdated(item)
   }
@@ -680,6 +761,12 @@ export class ModelLoadQueue {
       && item.activeOperationId === token.operationId
       && token.workspaceGeneration === this.#workspaceGeneration
     )
+  }
+
+  #clearActiveIdentity(item: InternalQueueItem): void {
+    if (this.#activeItem === item) {
+      this.#activeItem = null
+    }
   }
 
   #retainRetryableReference(item: InternalQueueItem): void {
@@ -784,6 +871,7 @@ export class ModelLoadQueue {
   #emitIdleIfAppropriate(): void {
     if (
       this.#activeItem === null
+      && this.#pumpPromise === null
       && !this.#items.some((item) => item.status === 'queued')
     ) {
       this.#emit({ type: 'idle' })
