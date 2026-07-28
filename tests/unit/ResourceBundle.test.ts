@@ -157,6 +157,31 @@ describe('ResourceBundle dependency resolution', () => {
     ])
   })
 
+  it('returns stable queue-facing descriptors without retaining File objects', () => {
+    const firstFile = createFile('first.glb')
+    const secondFile = createFile('second.gltf')
+    const { bundle } = createHarness([firstFile, secondFile])
+
+    const firstSnapshot = bundle.listMainFiles()
+    const secondSnapshot = bundle.listMainFiles()
+
+    expect(firstSnapshot).toHaveLength(2)
+    expect(firstSnapshot[0]).not.toHaveProperty('file')
+    expect(firstSnapshot[1]).not.toHaveProperty('file')
+    expect(firstSnapshot[0]).toEqual(
+      expect.objectContaining({
+        resourceFileId: expect.any(String),
+        displayName: 'first.glb',
+      }),
+    )
+    expect(firstSnapshot[0]!.resourceFileId).toBe(
+      secondSnapshot[0]!.resourceFileId,
+    )
+    expect(firstSnapshot[0]!.resourceFileId).not.toBe(
+      firstSnapshot[1]!.resourceFileId,
+    )
+  })
+
   it('reads the main file through the injected reader', async () => {
     const main = createFile('model.gltf', {
       contents: '{"asset":{"version":"2.0"}}',
@@ -487,7 +512,8 @@ describe('ResourceBundle dependency resolution', () => {
       createFile('mesh.bin'),
     ]
     const { bundle, revokeObjectURL } = createHarness(files)
-    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+    const mainFile = bundle.listMainFiles()[0]!
+    const attempt = bundle.createAttempt(mainFile)
     const ownedUrl = attempt.resolve('mesh.bin')
 
     bundle.release()
@@ -495,9 +521,22 @@ describe('ResourceBundle dependency resolution', () => {
 
     expect(revokeObjectURL).toHaveBeenCalledTimes(1)
     expect(revokeObjectURL).toHaveBeenCalledWith(ownedUrl)
-    expect(() => bundle.createAttempt(bundle.listMainFiles()[0]!)).toThrow(
-      /released/i,
-    )
+    expect(() => attempt.readMainAsText()).toThrow(/disposed/i)
+    expect(() => bundle.createAttempt(mainFile)).toThrow(/released/i)
+  })
+
+  it('does not let a released bundle use an old queue-facing descriptor to read a File', () => {
+    const { bundle, readAsText } = createHarness([
+      createFile('model.gltf', {
+        contents: '{"asset":{"version":"2.0"}}',
+      }),
+    ])
+    const mainFile = bundle.listMainFiles()[0]!
+
+    bundle.release()
+
+    expect(() => bundle.createAttempt(mainFile)).toThrow(/released/i)
+    expect(readAsText).not.toHaveBeenCalled()
   })
 })
 
