@@ -406,4 +406,176 @@ describe('UserDataInspector', () => {
     expect(textarea.attributes('aria-invalid')).toBe('true')
     expect(wrapper.find('[role="alert"]').exists()).toBe(true)
   })
+
+  it('accepts an older-looking form value unconditionally when selection identity changes', async () => {
+    const wrapper = mountInspector({
+      draft: { name: 'a' },
+      baseline: { name: 'a' },
+      jsonText: '{"name":"a"}',
+    })
+    const input = rowByKey(wrapper, 'name').find(
+      '[data-testid="scalar-string"]',
+    )
+
+    await input.setValue('b')
+    const firstDraft = latestDraft(wrapper)
+    await input.setValue('c')
+
+    await wrapper.setProps({
+      selection: {
+        ...selection,
+        uuid: 'object-2' as SelectedObjectDto['uuid'],
+        name: 'Second object',
+      },
+      draft: firstDraft,
+      baseline: firstDraft,
+      jsonText: '{"name":"b"}',
+      dirty: false,
+    })
+
+    expect(
+      (rowByKey(wrapper, 'name').find(
+        '[data-testid="scalar-string"]',
+      ).element as HTMLInputElement).value,
+    ).toBe('b')
+  })
+
+  it('clears local dirty state only after the parent acknowledges the applied baseline', async () => {
+    const wrapper = mountInspector({
+      draft: { name: 'a' },
+      baseline: { name: 'a' },
+      jsonText: '{"name":"a"}',
+    })
+    const input = rowByKey(wrapper, 'name').find(
+      '[data-testid="scalar-string"]',
+    )
+
+    await input.setValue('saved')
+    const savedDraft = latestDraft(wrapper)
+    await wrapper.setProps({
+      draft: savedDraft,
+      baseline: savedDraft,
+      jsonText: '{"name":"saved"}',
+      dirty: false,
+    })
+
+    expect(wrapper.find('[data-testid="apply"]').attributes()).toHaveProperty(
+      'disabled',
+    )
+    expect(wrapper.text()).toContain('No unapplied changes.')
+  })
+
+  it('preserves invalid local form JSON and blocks switching to JSON mode', async () => {
+    const draft = { nested: { safe: true } }
+    const wrapper = mountInspector({
+      draft,
+      baseline: draft,
+      jsonText: '{"nested":{"safe":true}}',
+    })
+    const localJson = rowByKey(wrapper, 'nested').find(
+      '[data-testid="local-json"]',
+    )
+
+    await localJson.setValue('{')
+    expect(wrapper.find('[role="alert"]').exists()).toBe(true)
+    await wrapper.find('[data-mode="json"]').trigger('click')
+
+    expect(wrapper.emitted('request-mode')).toBeUndefined()
+    expect(
+      (rowByKey(wrapper, 'nested').find(
+        '[data-testid="local-json"]',
+      ).element as HTMLTextAreaElement).value,
+    ).toBe('{')
+  })
+
+  it('clears form-local validation when a different object is selected', async () => {
+    const draft = { nested: { safe: true } }
+    const wrapper = mountInspector({
+      draft,
+      baseline: draft,
+      jsonText: '{"nested":{"safe":true}}',
+      dirty: true,
+    })
+
+    await rowByKey(wrapper, 'nested')
+      .find('[data-testid="local-json"]')
+      .setValue('{')
+    expect(wrapper.find('[data-testid="apply"]').attributes()).toHaveProperty(
+      'disabled',
+    )
+
+    await wrapper.setProps({
+      selection: {
+        ...selection,
+        uuid: 'object-2' as SelectedObjectDto['uuid'],
+        name: 'Second object',
+      },
+      draft: { ready: 'yes' },
+      baseline: { ready: 'no' },
+      jsonText: '{"ready":"yes"}',
+      dirty: true,
+    })
+
+    expect(wrapper.find('[data-testid="apply"]').attributes()).not.toHaveProperty(
+      'disabled',
+    )
+    expect(wrapper.text()).not.toContain('Invalid JSON value')
+  })
+
+  it('implements roving keyboard focus and a named Inspector landmark', async () => {
+    const wrapper = mountInspector()
+    const inspector = wrapper.find('[data-testid="user-data-inspector"]')
+    const title = wrapper.find('h2')
+    const formTab = wrapper.find('[data-mode="form"]')
+    const jsonTab = wrapper.find('[data-mode="json"]')
+
+    expect(inspector.attributes('aria-labelledby')).toBe(title.attributes('id'))
+    ;(formTab.element as HTMLButtonElement).focus()
+    await formTab.trigger('keydown', { key: 'ArrowRight' })
+    expect(wrapper.emitted('request-mode')?.at(-1)).toEqual(['json'])
+    expect(document.activeElement).toBe(jsonTab.element)
+
+    await jsonTab.trigger('keydown', { key: 'Home' })
+    expect(wrapper.emitted('request-mode')?.at(-1)).toEqual(['form'])
+    expect(document.activeElement).toBe(formTab.element)
+
+    await formTab.trigger('keydown', { key: 'End' })
+    expect(wrapper.emitted('request-mode')?.at(-1)).toEqual(['json'])
+    expect(document.activeElement).toBe(jsonTab.element)
+
+    await jsonTab.trigger('keydown', { key: 'ArrowLeft' })
+    expect(wrapper.emitted('request-mode')?.at(-1)).toEqual(['form'])
+    expect(document.activeElement).toBe(formTab.element)
+  })
+
+  it('accepts an older-looking JSON text unconditionally when selection identity changes', async () => {
+    const wrapper = mountInspector({
+      mode: 'json',
+      draft: { name: 'a' },
+      baseline: { name: 'a' },
+      jsonText: '{"name":"a"}',
+    })
+    const textarea = wrapper.find('[data-testid="json-editor"]')
+
+    await textarea.setValue('{"name":"b"}')
+    const firstText = wrapper.emitted('update:json-text')?.at(-1)?.[0]
+    await textarea.setValue('{"name":"c"}')
+
+    await wrapper.setProps({
+      selection: {
+        ...selection,
+        uuid: 'object-2' as SelectedObjectDto['uuid'],
+        name: 'Second object',
+      },
+      draft: { name: 'b' },
+      baseline: { name: 'b' },
+      jsonText: firstText as string,
+      dirty: false,
+    })
+
+    expect(
+      (wrapper.find('[data-testid="json-editor"]')
+        .element as HTMLTextAreaElement).value,
+    ).toBe('{"name":"b"}')
+  })
 })
