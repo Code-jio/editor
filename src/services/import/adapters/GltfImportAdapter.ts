@@ -113,44 +113,111 @@ async function withLoaderObjectUrlProvenance<T>(
   })
   await previousCapture
 
-  const originalCreateObjectURL = URL.createObjectURL
-  const originalRevokeObjectURL = URL.revokeObjectURL
-  const provenance = beginLoaderObjectUrlProvenance(
-    input.manager,
-    declaredUris,
-  )
-  let captureInstalled = false
-  let revokeCaptureInstalled = false
+  let originalCreateObjectUrl:
+    | typeof URL.createObjectURL
+    | undefined
+  let originalRevokeObjectUrl:
+    | typeof URL.revokeObjectURL
+    | undefined
+  let provenance:
+    | ReturnType<typeof beginLoaderObjectUrlProvenance>
+    | undefined
+  let createHookAttempted = false
+  let revokeHookAttempted = false
+  let actionFailed = false
+  let actionError: unknown
+  let actionResult: T | undefined
+
   try {
+    originalCreateObjectUrl = URL.createObjectURL
+    originalRevokeObjectUrl = URL.revokeObjectURL
+    provenance = beginLoaderObjectUrlProvenance(
+      input.manager,
+      declaredUris,
+    )
+    createHookAttempted = true
     URL.createObjectURL = (object: Blob | MediaSource): string => {
-      const url = originalCreateObjectURL.call(URL, object)
-      provenance.observeCreated(url)
+      const url = originalCreateObjectUrl!.call(URL, object)
+      provenance!.observeCreated(url)
       return url
     }
-    captureInstalled = true
+    revokeHookAttempted = true
     URL.revokeObjectURL = (url: string): void => {
-      originalRevokeObjectURL.call(URL, url)
-      provenance.observeRevoked(url)
+      originalRevokeObjectUrl!.call(URL, url)
+      provenance!.observeRevoked(url)
     }
-    revokeCaptureInstalled = true
-    return await action()
-  } finally {
-    if (revokeCaptureInstalled) {
-      URL.revokeObjectURL = originalRevokeObjectURL
-    }
-    if (captureInstalled) {
-      URL.createObjectURL = originalCreateObjectURL
-    }
-    for (const url of provenance.listUnrevokedConsumedUrls()) {
-      try {
-        originalRevokeObjectURL.call(URL, url)
-      } catch {
-        // Revocation remains best-effort, but every consumed URL is attempted.
+    actionResult = await action()
+  } catch (error: unknown) {
+    actionFailed = true
+    actionError = error
+  }
+
+  const cleanupErrors: unknown[] = []
+  const cleanup = (operation: () => void): void => {
+    try {
+      operation()
+    } catch (error: unknown) {
+      if (error instanceof AggregateError && error.errors.length > 0) {
+        cleanupErrors.push(...error.errors)
+      } else {
+        cleanupErrors.push(error)
       }
     }
-    provenance.dispose()
-    releaseCapture()
   }
+
+  if (
+    revokeHookAttempted &&
+    originalRevokeObjectUrl !== undefined
+  ) {
+    cleanup(() => {
+      URL.revokeObjectURL = originalRevokeObjectUrl!
+    })
+  }
+  if (
+    createHookAttempted &&
+    originalCreateObjectUrl !== undefined
+  ) {
+    cleanup(() => {
+      URL.createObjectURL = originalCreateObjectUrl!
+    })
+  }
+  if (
+    provenance !== undefined &&
+    originalRevokeObjectUrl !== undefined
+  ) {
+    let unrevokedUrls: readonly string[] = []
+    cleanup(() => {
+      unrevokedUrls = provenance!.listUnrevokedConsumedUrls()
+    })
+    for (const url of unrevokedUrls) {
+      cleanup(() => {
+        originalRevokeObjectUrl!.call(URL, url)
+      })
+    }
+  }
+  if (provenance !== undefined) {
+    cleanup(() => provenance!.dispose())
+  }
+  cleanup(releaseCapture)
+
+  if (actionFailed) {
+    if (cleanupErrors.length === 0) {
+      throw actionError
+    }
+    throw new AggregateError(
+      [actionError, ...cleanupErrors],
+      'GLTF loading and loader cleanup both failed.',
+      { cause: actionError },
+    )
+  }
+  if (cleanupErrors.length > 0) {
+    throw new AggregateError(
+      cleanupErrors,
+      'GLTF loader cleanup failed.',
+      { cause: cleanupErrors[0] },
+    )
+  }
+  return actionResult as T
 }
 
 /*

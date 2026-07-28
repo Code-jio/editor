@@ -212,37 +212,36 @@ function textureDimensions(texture: THREE.Texture): {
   width: number
   height: number
 } | null {
-  const image = texture.image as
-    | {
-        width?: unknown
-        height?: unknown
-        naturalWidth?: unknown
-        naturalHeight?: unknown
-        videoWidth?: unknown
-        videoHeight?: unknown
-      }
-    | null
-    | undefined
-  if (image === null || image === undefined) {
+  const image = safeRead(texture, 'image')
+  if (image === null || typeof image !== 'object') {
     return null
   }
 
-  const width =
-    typeof image.width === 'number'
-      ? image.width
-      : typeof image.naturalWidth === 'number'
-        ? image.naturalWidth
-        : typeof image.videoWidth === 'number'
-          ? image.videoWidth
-          : 0
-  const height =
-    typeof image.height === 'number'
-      ? image.height
-      : typeof image.naturalHeight === 'number'
-        ? image.naturalHeight
-        : typeof image.videoHeight === 'number'
-          ? image.videoHeight
-          : 0
+  const maximumPositiveDimension = (
+    ...candidates: readonly unknown[]
+  ): number => {
+    let maximum = 0
+    for (const candidate of candidates) {
+      if (
+        typeof candidate === 'number' &&
+        Number.isFinite(candidate) &&
+        candidate > maximum
+      ) {
+        maximum = candidate
+      }
+    }
+    return maximum
+  }
+  const width = maximumPositiveDimension(
+    safeRead(image, 'width'),
+    safeRead(image, 'naturalWidth'),
+    safeRead(image, 'videoWidth'),
+  )
+  const height = maximumPositiveDimension(
+    safeRead(image, 'height'),
+    safeRead(image, 'naturalHeight'),
+    safeRead(image, 'videoHeight'),
+  )
   return { width, height }
 }
 
