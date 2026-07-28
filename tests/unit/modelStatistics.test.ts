@@ -241,6 +241,56 @@ describe('modelStatistics', () => {
     ])
   })
 
+  it('uses intrinsic texture dimensions and ignores invalid numeric candidates', () => {
+    const intrinsicImage = new THREE.Texture()
+    intrinsicImage.image = {
+      width: 0,
+      height: 0,
+      naturalWidth: MAX_TEXTURE_DIMENSION + 1,
+      naturalHeight: 1,
+    }
+    const intrinsicVideo = new THREE.Texture()
+    intrinsicVideo.image = {
+      width: 320,
+      height: 180,
+      videoWidth: MAX_TEXTURE_DIMENSION + 2,
+      videoHeight: 2160,
+    }
+    const invalidDimensions = new THREE.Texture()
+    invalidDimensions.image = {
+      width: Number.NaN,
+      height: -1,
+      naturalWidth: Number.POSITIVE_INFINITY,
+      naturalHeight: Number.NEGATIVE_INFINITY,
+      videoWidth: 0,
+      videoHeight: -MAX_TEXTURE_DIMENSION,
+    }
+    const root = new THREE.Group()
+    root.add(
+      new THREE.Mesh(
+        nonIndexedGeometry(1),
+        new THREE.MeshBasicMaterial({ map: intrinsicImage }),
+      ),
+      new THREE.Mesh(
+        nonIndexedGeometry(1),
+        new THREE.MeshBasicMaterial({ map: intrinsicVideo }),
+      ),
+      new THREE.Mesh(
+        nonIndexedGeometry(1),
+        new THREE.MeshBasicMaterial({ map: invalidDimensions }),
+      ),
+    )
+
+    const warnings = analyzeModel(root, []).warnings.filter(
+      (warning) => warning.code === 'LARGE_TEXTURE_DIMENSION',
+    )
+
+    expect(warnings).toEqual([
+      expect.objectContaining({ resourcePath: intrinsicImage.uuid }),
+      expect.objectContaining({ resourcePath: intrinsicVideo.uuid }),
+    ])
+  })
+
   it('reports imported glTF extension metadata without mutating it', () => {
     const root = new THREE.Group()
     const extensionMetadata = {
