@@ -97,6 +97,37 @@ describe('modelStatistics', () => {
     )
   })
 
+  it('collects disposable geometry and materials from lines, points, and sprites without counting them as triangle meshes', () => {
+    const root = new THREE.Group()
+    const texture = new THREE.Texture()
+    const lineGeometry = nonIndexedGeometry(1)
+    const pointGeometry = nonIndexedGeometry(1)
+    const lineMaterial = new THREE.LineBasicMaterial()
+    const pointMaterial = new THREE.PointsMaterial({ map: texture })
+    const spriteMaterial = new THREE.SpriteMaterial({ map: texture })
+    root.add(
+      new THREE.Line(lineGeometry, lineMaterial),
+      new THREE.Points(pointGeometry, pointMaterial),
+      new THREE.Sprite(spriteMaterial),
+    )
+
+    const analysis = analyzeModel(root, [])
+
+    expect(analysis.statistics).toMatchObject({
+      nodeCount: 4,
+      meshCount: 0,
+      triangleCount: 0,
+      materialCount: 3,
+      textureCount: 1,
+    })
+    expect(analysis.resources.geometries).toEqual(
+      new Set([lineGeometry, pointGeometry]),
+    )
+    expect(analysis.resources.materials).toEqual(
+      new Set([lineMaterial, pointMaterial, spriteMaterial]),
+    )
+  })
+
   it('warns only after the configured node and triangle limits', () => {
     const atNodeLimit = analyzeModel(chain(MAX_NODE_COUNT), [])
     const overNodeLimit = analyzeModel(chain(MAX_NODE_COUNT + 1), [])
@@ -174,5 +205,23 @@ describe('modelStatistics', () => {
       expect.objectContaining({ resourcePath: shaderMaterial.uuid }),
       expect.objectContaining({ resourcePath: unknownMaterial.uuid }),
     ])
+  })
+
+  it('reports imported glTF extension metadata without mutating it', () => {
+    const root = new THREE.Group()
+    const extensionMetadata = {
+      EXT_repository_fixture: { enabled: true },
+    }
+    root.userData.gltfExtensions = extensionMetadata
+
+    const analysis = analyzeModel(root, [])
+
+    expect(analysis.warnings).toEqual([
+      expect.objectContaining({
+        code: 'UNSUPPORTED_GLTF_EXTENSION',
+        resourcePath: root.uuid,
+      }),
+    ])
+    expect(root.userData.gltfExtensions).toBe(extensionMetadata)
   })
 })
