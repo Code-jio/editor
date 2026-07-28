@@ -1,7 +1,6 @@
 import * as THREE from 'three'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 import type { GLTFExporterOptions } from 'three/addons/exporters/GLTFExporter.js'
-import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js'
 
 import {
   createExportModelSnapshot,
@@ -109,39 +108,19 @@ function preserveCloneIdentityAndValidateMetadata(
   }
 }
 
-function containsSkinnedMesh(root: THREE.Object3D): boolean {
-  const pending = [root]
-  const visited = new Set<THREE.Object3D>()
-
-  while (pending.length > 0) {
-    const object = pending.pop()
-    if (object === undefined) {
-      break
-    }
-    if (visited.has(object)) {
-      throw new Error(
-        'Model graph contains a cycle or repeated object identity.',
-      )
-    }
-    visited.add(object)
-    if ((object as THREE.SkinnedMesh).isSkinnedMesh === true) {
-      return true
-    }
-
-    for (let index = object.children.length - 1; index >= 0; index -= 1) {
-      const child = object.children[index]
-      if (child !== undefined) {
-        pending.push(child)
-      }
-    }
-  }
-
-  return false
+interface IterativeHierarchyClone {
+  readonly root: THREE.Object3D
+  readonly cloneBySource: ReadonlyMap<THREE.Object3D, THREE.Object3D>
 }
 
-function cloneHierarchyIteratively(root: THREE.Object3D): THREE.Object3D {
+function cloneHierarchyIteratively(
+  root: THREE.Object3D,
+): IterativeHierarchyClone {
   const rootClone = root.clone(false)
   const visited = new Set<THREE.Object3D>([root])
+  const cloneBySource = new Map<THREE.Object3D, THREE.Object3D>([
+    [root, rootClone],
+  ])
   const pending: Array<readonly [THREE.Object3D, THREE.Object3D]> = [
     [root, rootClone],
   ]
@@ -164,6 +143,7 @@ function cloneHierarchyIteratively(root: THREE.Object3D): THREE.Object3D {
       }
       visited.add(sourceChild)
       const childClone = sourceChild.clone(false)
+      cloneBySource.set(sourceChild, childClone)
       cloneParent.children.push(childClone)
       childClone.parent = cloneParent
       childPairs.push([sourceChild, childClone])
@@ -177,17 +157,99 @@ function cloneHierarchyIteratively(root: THREE.Object3D): THREE.Object3D {
     }
   }
 
-  return rootClone
+  return {
+    root: rootClone,
+    cloneBySource,
+  }
+}
+
+function cloneSkeleton(
+  sourceSkeleton: THREE.Skeleton,
+  cloneBySource: ReadonlyMap<THREE.Object3D, THREE.Object3D>,
+): THREE.Skeleton {
+  if (
+    sourceSkeleton.bones.length !== sourceSkeleton.boneInverses.length
+  ) {
+    throw new Error(
+      'The source skeleton has inconsistent bone inverse mappings.',
+    )
+  }
+
+  const clonedBones = sourceSkeleton.bones.map((sourceBone, index) => {
+    if ((sourceBone as THREE.Bone | undefined)?.isBone !== true) {
+      throw new Error(
+        `The source skeleton bone at index ${index} is not a Bone.`,
+      )
+    }
+
+    const clonedBone = cloneBySource.get(sourceBone)
+    if (clonedBone === undefined) {
+      throw new Error(
+        `The source skeleton bone at index ${index} is outside the exported hierarchy.`,
+      )
+    }
+    if ((clonedBone as THREE.Bone).isBone !== true) {
+      throw new Error(
+        `The cloned skeleton mapping at index ${index} is not a Bone.`,
+      )
+    }
+
+    return clonedBone as THREE.Bone
+  })
+  const clonedBoneInverses = sourceSkeleton.boneInverses.map(
+    (boneInverse, index) => {
+      if ((boneInverse as THREE.Matrix4 | undefined)?.isMatrix4 !== true) {
+        throw new Error(
+          `The source skeleton inverse at index ${index} is not a Matrix4.`,
+        )
+      }
+      return boneInverse.clone()
+    },
+  )
+
+  return new THREE.Skeleton(clonedBones, clonedBoneInverses)
+}
+
+function rebuildClonedSkeletons(
+  cloneBySource: ReadonlyMap<THREE.Object3D, THREE.Object3D>,
+): void {
+  const clonedSkeletons = new Map<THREE.Skeleton, THREE.Skeleton>()
+
+  for (const [sourceObject, clonedObject] of cloneBySource) {
+    if ((sourceObject as THREE.SkinnedMesh).isSkinnedMesh !== true) {
+      continue
+    }
+    if ((clonedObject as THREE.SkinnedMesh).isSkinnedMesh !== true) {
+      throw new Error(
+        'A cloned SkinnedMesh mapping is not a SkinnedMesh.',
+      )
+    }
+
+    const sourceMesh = sourceObject as THREE.SkinnedMesh
+    const clonedMesh = clonedObject as THREE.SkinnedMesh
+    const sourceSkeleton = sourceMesh.skeleton
+    if (sourceSkeleton === undefined) {
+      throw new Error('A source SkinnedMesh has no skeleton.')
+    }
+
+    let clonedSkeleton = clonedSkeletons.get(sourceSkeleton)
+    if (clonedSkeleton === undefined) {
+      clonedSkeleton = cloneSkeleton(sourceSkeleton, cloneBySource)
+      clonedSkeletons.set(sourceSkeleton, clonedSkeleton)
+    }
+
+    clonedMesh.bindMode = sourceMesh.bindMode
+    clonedMesh.bind(clonedSkeleton, sourceMesh.bindMatrix)
+  }
 }
 
 export function cloneModelRootForExport(
   root: THREE.Object3D,
 ): THREE.Object3D {
-  const clone = containsSkinnedMesh(root)
-    ? SkeletonUtils.clone(root)
-    : cloneHierarchyIteratively(root)
-  preserveCloneIdentityAndValidateMetadata(root, clone)
-  return clone
+  const clone = cloneHierarchyIteratively(root)
+  preserveCloneIdentityAndValidateMetadata(root, clone.root)
+  rebuildClonedSkeletons(clone.cloneBySource)
+  return clone.root
 }
 
 function exportedFileName(models: readonly ModelView[], scope: ExportScope): string {
