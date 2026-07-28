@@ -561,12 +561,16 @@ describe('ModelLoadQueue', () => {
     expect(Object.isFrozen(snapshot[0]?.warnings)).toBe(true)
     expect(containsFile(snapshot)).toBe(false)
 
-    expect(() =>
+    expect(
       Reflect.set(snapshot[0] as object, 'status', 'failed'),
-    ).toThrow()
-    expect(() =>
-      Reflect.set(snapshot[0]!.mainFile as object, 'displayName', 'changed'),
-    ).toThrow()
+    ).toBe(false)
+    expect(
+      Reflect.set(
+        snapshot[0]!.mainFile as object,
+        'displayName',
+        'changed',
+      ),
+    ).toBe(false)
     expect(getItem(queue, snapshot[0]!.queueItemId)).toMatchObject({
       status: 'loading',
       mainFile: { displayName: 'active.glb' },
