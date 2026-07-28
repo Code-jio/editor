@@ -167,8 +167,132 @@ function hasUriScheme(value: string): boolean {
   return /^[a-z][a-z0-9+.-]*:/iu.test(value)
 }
 
+function hexNibble(code: number): number {
+  if (code >= 0x30 && code <= 0x39) {
+    return code - 0x30
+  }
+  if (code >= 0x41 && code <= 0x46) {
+    return code - 0x41 + 10
+  }
+  if (code >= 0x61 && code <= 0x66) {
+    return code - 0x61 + 10
+  }
+  return -1
+}
+
+function base64Value(code: number): number {
+  if (code >= 0x41 && code <= 0x5a) {
+    return code - 0x41
+  }
+  if (code >= 0x61 && code <= 0x7a) {
+    return code - 0x61 + 26
+  }
+  if (code >= 0x30 && code <= 0x39) {
+    return code - 0x30 + 52
+  }
+  if (code === 0x2b) {
+    return 62
+  }
+  if (code === 0x2f) {
+    return 63
+  }
+  return -1
+}
+
+function isBase64Whitespace(code: number): boolean {
+  return (
+    code === 0x09 ||
+    code === 0x0a ||
+    code === 0x0c ||
+    code === 0x0d ||
+    code === 0x20
+  )
+}
+
+function isStrictBase64Payload(value: string, startIndex: number): boolean {
+  // Scan in place: validation must not materialize decoded embedded resources.
+  let characterCount = 0
+  let paddingCount = 0
+  let seenPadding = false
+  let lastDataValue = -1
+
+  for (let index = startIndex; index < value.length; index += 1) {
+    let code = value.charCodeAt(index)
+    if (code === 0x25) {
+      if (index + 2 >= value.length) {
+        return false
+      }
+      const highNibble = hexNibble(value.charCodeAt(index + 1))
+      const lowNibble = hexNibble(value.charCodeAt(index + 2))
+      if (highNibble === -1 || lowNibble === -1) {
+        return false
+      }
+      code = highNibble * 16 + lowNibble
+      index += 2
+    }
+
+    if (isBase64Whitespace(code)) {
+      continue
+    }
+    if (code === 0x3d) {
+      seenPadding = true
+      paddingCount += 1
+      characterCount += 1
+      if (paddingCount > 2) {
+        return false
+      }
+      continue
+    }
+
+    const decodedValue = base64Value(code)
+    if (decodedValue === -1 || seenPadding) {
+      return false
+    }
+    lastDataValue = decodedValue
+    characterCount += 1
+  }
+
+  if (characterCount === 0) {
+    return true
+  }
+  if (characterCount % 4 !== 0 || lastDataValue === -1) {
+    return false
+  }
+  if (paddingCount === 2) {
+    return (lastDataValue & 0x0f) === 0
+  }
+  if (paddingCount === 1) {
+    return (lastDataValue & 0x03) === 0
+  }
+  return paddingCount === 0
+}
+
 function isValidDataUri(value: string): boolean {
-  return /^data:[^,\s]*,[\s\S]*$/iu.test(value)
+  if (!/^data:/iu.test(value)) {
+    return false
+  }
+
+  const commaIndex = value.indexOf(',', 5)
+  if (commaIndex === -1) {
+    return false
+  }
+  for (let index = 5; index < commaIndex; index += 1) {
+    if (/\s/u.test(value[index]!)) {
+      return false
+    }
+  }
+
+  const base64Suffix = ';base64'
+  const hasBase64Suffix =
+    commaIndex >= base64Suffix.length &&
+    value
+      .slice(commaIndex - base64Suffix.length, commaIndex)
+      .toLowerCase() === base64Suffix
+
+  return (
+    !hasBase64Suffix ||
+    isStrictBase64Payload(value, commaIndex + 1)
+  )
 }
 
 class LocalResourceAttempt implements ResourceAttempt {
@@ -209,20 +333,22 @@ class LocalResourceAttempt implements ResourceAttempt {
 
   resolve(requestUrl: string): string {
     this.#assertActive()
-    const trimmedUrl = requestUrl.trim()
-    const normalizedRequest = normalizeResourceRequest(requestUrl)
 
     if (this.#ownedUrls.has(requestUrl)) {
       return requestUrl
     }
-    if (/^data:/iu.test(normalizedRequest)) {
-      if (
-        requestUrl === trimmedUrl &&
-        /^data:/iu.test(trimmedUrl) &&
-        isValidDataUri(trimmedUrl)
-      ) {
+    if (/^data:/iu.test(requestUrl)) {
+      if (isValidDataUri(requestUrl)) {
         return requestUrl
       }
+      throw new ResourceResolutionError(
+        'REMOTE_DEPENDENCY_BLOCKED',
+        requestUrl,
+      )
+    }
+
+    const normalizedRequest = normalizeResourceRequest(requestUrl)
+    if (/^data:/iu.test(normalizedRequest)) {
       throw new ResourceResolutionError(
         'REMOTE_DEPENDENCY_BLOCKED',
         requestUrl,
