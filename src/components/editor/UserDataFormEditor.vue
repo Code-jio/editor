@@ -24,6 +24,7 @@ const props = withDefaults(
   defineProps<{
     modelValue: JsonObject
     selectionKey: string
+    resetGeneration: number
     readonly?: boolean
   }>(),
   {
@@ -38,8 +39,25 @@ const emit = defineEmits<{
 
 const componentId = useId()
 let rowSequence = 0
-let pendingSignatures: string[] = []
 let activeSelectionKey = props.selectionKey
+let activeResetGeneration = props.resetGeneration
+let localSequence = 0
+let latestLocalSequence = 0
+let latestAcknowledgedSequence = 0
+let signatureHistory = new Map<string, number>()
+
+function resetAcknowledgementHistory(): void {
+  localSequence = 0
+  latestLocalSequence = 0
+  latestAcknowledgedSequence = 0
+  signatureHistory = new Map()
+}
+
+function recordLocalSignature(signature: string): void {
+  localSequence += 1
+  latestLocalSequence = localSequence
+  signatureHistory.set(signature, localSequence)
+}
 
 function nextRowId(): string {
   rowSequence += 1
@@ -232,9 +250,7 @@ function commitRows(): void {
 
   const normalized = userDataCodec.normalize(candidate)
   const signature = JSON.stringify(normalized)
-  if (pendingSignatures.at(-1) !== signature) {
-    pendingSignatures.push(signature)
-  }
+  recordLocalSignature(signature)
   emit('change', normalized)
 }
 
@@ -283,28 +299,42 @@ function changeKind(row: FieldRow): void {
 }
 
 watch(
-  () => [props.selectionKey, props.modelValue] as const,
-  ([selectionKey, value]) => {
+  () =>
+    [
+      props.selectionKey,
+      props.resetGeneration,
+      props.modelValue,
+    ] as const,
+  ([selectionKey, resetGeneration, value]) => {
     const normalized = normalizeOrEmpty(value)
     const signature = JSON.stringify(normalized)
 
-    if (selectionKey !== activeSelectionKey) {
+    if (
+      selectionKey !== activeSelectionKey ||
+      resetGeneration !== activeResetGeneration
+    ) {
       activeSelectionKey = selectionKey
-      pendingSignatures = []
+      activeResetGeneration = resetGeneration
+      resetAcknowledgementHistory()
       rows.value = rowsFromValue(normalized)
       emitIssues([])
       return
     }
 
-    const acknowledgementIndex = pendingSignatures.lastIndexOf(signature)
-
+    const acknowledgementSequence = signatureHistory.get(signature)
     if (
-      acknowledgementIndex >= 0 &&
-      acknowledgementIndex < pendingSignatures.length - 1
+      acknowledgementSequence !== undefined &&
+      (acknowledgementSequence < latestLocalSequence ||
+        acknowledgementSequence < latestAcknowledgedSequence)
     ) {
       return
     }
-    pendingSignatures = []
+    if (acknowledgementSequence !== undefined) {
+      latestAcknowledgedSequence = Math.max(
+        latestAcknowledgedSequence,
+        acknowledgementSequence,
+      )
+    }
     rows.value = rowsFromValue(normalized, rows.value)
     emitIssues([])
   },

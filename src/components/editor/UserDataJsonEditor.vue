@@ -9,6 +9,7 @@ const props = withDefaults(
   defineProps<{
     modelValue: string
     selectionKey: string
+    resetGeneration: number
     readonly?: boolean
   }>(),
   {
@@ -26,8 +27,25 @@ const text = ref(props.modelValue)
 const issues = ref<UserDataValidationIssue[]>([])
 const editorId = useId()
 const issueListId = `${editorId}-issues`
-let pendingTexts: string[] = []
 let activeSelectionKey = props.selectionKey
+let activeResetGeneration = props.resetGeneration
+let localSequence = 0
+let latestLocalSequence = 0
+let latestAcknowledgedSequence = 0
+let textHistory = new Map<string, number>()
+
+function resetAcknowledgementHistory(): void {
+  localSequence = 0
+  latestLocalSequence = 0
+  latestAcknowledgedSequence = 0
+  textHistory = new Map()
+}
+
+function recordLocalText(value: string): void {
+  localSequence += 1
+  latestLocalSequence = localSequence
+  textHistory.set(value, localSequence)
+}
 
 function syntaxIssue(error: unknown): UserDataValidationIssue {
   const detail = error instanceof Error ? error.message : 'Unknown parse error.'
@@ -65,32 +83,45 @@ function handleInput(): void {
   if (props.readonly) {
     return
   }
-  if (pendingTexts.at(-1) !== text.value) {
-    pendingTexts.push(text.value)
-  }
+  recordLocalText(text.value)
   emit('update:modelValue', text.value)
   validateCurrent(true)
 }
 
 watch(
-  () => [props.selectionKey, props.modelValue] as const,
-  ([selectionKey, value]) => {
-    if (selectionKey !== activeSelectionKey) {
+  () =>
+    [
+      props.selectionKey,
+      props.resetGeneration,
+      props.modelValue,
+    ] as const,
+  ([selectionKey, resetGeneration, value]) => {
+    if (
+      selectionKey !== activeSelectionKey ||
+      resetGeneration !== activeResetGeneration
+    ) {
       activeSelectionKey = selectionKey
-      pendingTexts = []
+      activeResetGeneration = resetGeneration
+      resetAcknowledgementHistory()
       text.value = value
       validateCurrent(false)
       return
     }
 
-    const acknowledgementIndex = pendingTexts.lastIndexOf(value)
+    const acknowledgementSequence = textHistory.get(value)
     if (
-      acknowledgementIndex >= 0 &&
-      acknowledgementIndex < pendingTexts.length - 1
+      acknowledgementSequence !== undefined &&
+      (acknowledgementSequence < latestLocalSequence ||
+        acknowledgementSequence < latestAcknowledgedSequence)
     ) {
       return
     }
-    pendingTexts = []
+    if (acknowledgementSequence !== undefined) {
+      latestAcknowledgedSequence = Math.max(
+        latestAcknowledgedSequence,
+        acknowledgementSequence,
+      )
+    }
     text.value = value
     validateCurrent(false)
   },

@@ -716,6 +716,23 @@ describe('UserDataInspector', () => {
 
     await wrapper.setProps({ mode: 'form' })
     expect(document.activeElement).toBe(formTab.element)
+
+    await formTab.trigger('keydown', { key: 'ArrowRight' })
+    await wrapper.setProps({
+      selection: {
+        ...selection,
+        uuid: 'object-2' as SelectedObjectDto['uuid'],
+      },
+    })
+    await wrapper.setProps({ mode: 'json' })
+    expect(document.activeElement).toBe(formTab.element)
+
+    await wrapper.setProps({ mode: 'form' })
+    ;(formTab.element as HTMLButtonElement).focus()
+    await formTab.trigger('keydown', { key: 'ArrowRight' })
+    await formTab.trigger('keydown', { key: 'Home' })
+    await wrapper.setProps({ mode: 'json' })
+    expect(document.activeElement).toBe(formTab.element)
   })
 
   it('accepts an older-looking JSON text unconditionally when selection identity changes', async () => {
