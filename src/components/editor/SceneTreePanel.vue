@@ -65,6 +65,7 @@ const emit = defineEmits<{
 const panelElement = ref<HTMLElement>()
 const standardTree = ref<TreeInstance>()
 const virtualTree = ref<TreeV2Instance>()
+const virtualTreeMountKey = ref(0)
 const appliedStandardExpandedKeys = new Set<string>()
 let componentMounted = false
 
@@ -355,6 +356,22 @@ function filterVirtualNode(
   return searchResult.value.visibleKeys.has(String(data.key))
 }
 
+function applyVirtualTreeState(
+  controller: TreeV2Instance,
+  reveal: boolean,
+): void {
+  controller.setData(virtualTreeData.value)
+  controller.filter(props.searchQuery)
+  controller.setExpandedKeys(effectiveExpandedKeys.value)
+
+  if (props.selectedKey !== null) {
+    controller.setCurrentKey(props.selectedKey)
+    if (reveal) {
+      controller.scrollToNode(props.selectedKey, 'smart')
+    }
+  }
+}
+
 async function syncTreeState(reveal = false): Promise<void> {
   await nextTick()
 
@@ -369,15 +386,20 @@ async function syncTreeState(reveal = false): Promise<void> {
       return
     }
 
-    controller.setData(virtualTreeData.value)
-    controller.filter(props.searchQuery)
-    controller.setExpandedKeys(effectiveExpandedKeys.value)
+    applyVirtualTreeState(controller, reveal)
 
-    if (props.selectedKey !== null) {
-      controller.setCurrentKey(props.selectedKey)
-      if (reveal) {
-        controller.scrollToNode(props.selectedKey, 'smart')
+    if (
+      props.selectedKey === null
+      && controller.getCurrentKey() !== undefined
+    ) {
+      virtualTreeMountKey.value += 1
+      await nextTick()
+
+      if (!componentMounted || virtualTree.value === undefined) {
+        return
       }
+
+      applyVirtualTreeState(virtualTree.value, false)
     }
 
     return
@@ -566,6 +588,7 @@ onBeforeUnmount(() => {
     <div class="scene-tree-panel__tree">
       <ElTreeV2
         v-if="usesVirtualTree"
+        :key="virtualTreeMountKey"
         ref="virtualTree"
         :data="virtualTreeData"
         :props="{

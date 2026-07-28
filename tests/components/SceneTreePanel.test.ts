@@ -394,30 +394,25 @@ describe('SceneTreePanel', () => {
   })
 
   it('does not remount TreeV2 when the parent accepts a selection request', async () => {
-    const selectedKey = ref<string | null>(null)
-    const Harness = defineComponent({
-      setup() {
-        return () =>
-          h(SceneTreePanel, {
-            nodes: flatScene(3_000),
-            selectedKey: selectedKey.value,
-            expandedKeys: ['scene-root'],
-            onRequestSelect: (uuid: ObjectUuid) => {
-              selectedKey.value = uuid
-            },
-          })
+    const wrapper = mount(SceneTreePanel, {
+      props: {
+        nodes: flatScene(3_000),
+        selectedKey: null,
+        expandedKeys: ['scene-root'],
       },
     })
-    const wrapper = mount(Harness)
     await flushPromises()
 
-    const panel = wrapper.getComponent(SceneTreePanel)
-    const originalInstanceUid = panel.getComponent(ElTreeV2).vm.$.uid
+    const originalInstanceUid = wrapper.getComponent(ElTreeV2).vm.$.uid
 
-    await panel.get('[data-tree-key="object-1"]').trigger('click')
+    const click = wrapper
+      .get('[data-tree-key="object-1"]')
+      .trigger('click')
+    await wrapper.setProps({ selectedKey: 'object-1' })
+    await click
     await flushPromises()
 
-    const acceptedTree = panel.getComponent(ElTreeV2)
+    const acceptedTree = wrapper.getComponent(ElTreeV2)
     const controller = (
       acceptedTree.vm as unknown as {
         $: {
@@ -428,7 +423,7 @@ describe('SceneTreePanel', () => {
       }
     ).$.exposed
 
-    expect(selectedKey.value).toBe('object-1')
+    expect(wrapper.emitted('request-select')).toEqual([['object-1']])
     expect(acceptedTree.vm.$.uid).toBe(originalInstanceUid)
     expect(controller.getCurrentKey()).toBe('object-1')
   })
