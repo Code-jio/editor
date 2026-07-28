@@ -20,7 +20,12 @@ export class EngineEventDispatcher {
 
   emit(event: EngineEvent): void {
     for (const listener of [...this.listeners]) {
-      listener(event)
+      try {
+        listener(event)
+      } catch {
+        // Subscribers are observers. Their failures must not cross an
+        // already-committed engine mutation or starve later subscribers.
+      }
     }
   }
 
