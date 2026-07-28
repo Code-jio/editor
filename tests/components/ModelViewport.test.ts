@@ -217,10 +217,15 @@ describe('ModelViewport', () => {
     )
   })
 
-  it('converts a synchronous mount failure into an in-viewport blocking error', async () => {
+  it('releases a partial mount exactly once and reports cleanup failures safely', async () => {
+    const cleanupFailure = new Error('cleanup failed')
     const port = viewportPort({
-      mountViewport: vi.fn(() => {
+      mountViewport: vi.fn((element: HTMLElement) => {
+        element.append(document.createElement('canvas'))
         throw new Error('context unavailable')
+      }),
+      unmountViewport: vi.fn(() => {
+        throw cleanupFailure
       }),
     })
     const wrapper = mount(ModelViewport, {
@@ -237,7 +242,71 @@ describe('ModelViewport', () => {
     expect(wrapper.get('[role="alert"]').text()).not.toContain(
       'context unavailable',
     )
+    expect(port.unmountViewport).toHaveBeenCalledOnce()
+    expect(wrapper.emitted('selection-error')).toEqual([[cleanupFailure]])
+
     wrapper.unmount()
-    expect(port.unmountViewport).not.toHaveBeenCalled()
+
+    expect(port.unmountViewport).toHaveBeenCalledOnce()
+  })
+
+  it('rolls back a mounted viewport when ResizeObserver construction fails', async () => {
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor() {
+          throw new Error('observer unavailable')
+        }
+      },
+    )
+    const port = viewportPort()
+    const wrapper = mount(ModelViewport, {
+      props: {
+        port,
+        hasModels: false,
+      },
+    })
+    await nextTick()
+
+    expect(wrapper.get('[role="alert"]').text()).toContain(
+      '三维视口无法初始化',
+    )
+    expect(port.unmountViewport).toHaveBeenCalledOnce()
+
+    wrapper.unmount()
+    expect(port.unmountViewport).toHaveBeenCalledOnce()
+  })
+
+  it('disconnects an observer whose observe call fails before releasing the viewport', async () => {
+    const disconnect = vi.fn()
+    const observeFailure = new Error('observe failed')
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        readonly disconnect = disconnect
+        readonly observe = vi.fn(() => {
+          throw observeFailure
+        })
+        readonly unobserve = vi.fn()
+      },
+    )
+    const port = viewportPort()
+    const wrapper = mount(ModelViewport, {
+      props: {
+        port,
+        hasModels: false,
+      },
+    })
+    await nextTick()
+
+    expect(wrapper.get('[role="alert"]').text()).toContain(
+      '三维视口无法初始化',
+    )
+    expect(disconnect).toHaveBeenCalledOnce()
+    expect(port.unmountViewport).toHaveBeenCalledOnce()
+
+    wrapper.unmount()
+    expect(disconnect).toHaveBeenCalledOnce()
+    expect(port.unmountViewport).toHaveBeenCalledOnce()
   })
 })

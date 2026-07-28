@@ -1,6 +1,13 @@
 import { flushPromises, mount } from '@vue/test-utils'
 import { ElTree, ElTreeV2 } from 'element-plus'
-import { nextTick } from 'vue'
+import {
+  defineComponent,
+  h,
+  markRaw,
+  nextTick,
+  ref,
+  shallowRef,
+} from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import SceneTreePanel from '@/components/editor/SceneTreePanel.vue'
@@ -58,6 +65,26 @@ function flatScene(objectCount: number): SceneTreeNodeDto[] {
   )
 
   return scene(children)
+}
+
+function deepScene(objectCount: number): SceneTreeNodeDto[] {
+  let child = objectNode(`deep-${objectCount - 1}`, {
+    label: 'Deep Target',
+    parentKey:
+      objectCount === 1 ? 'scene-root' : `deep-${objectCount - 2}`,
+    searchableText: 'deep target needle mesh',
+  })
+
+  for (let index = objectCount - 2; index >= 0; index -= 1) {
+    child = objectNode(`deep-${index}`, {
+      isModelRoot: index === 0,
+      objectType: index === 0 ? 'Group' : 'Object3D',
+      parentKey: index === 0 ? 'scene-root' : `deep-${index - 1}`,
+      children: [child],
+    })
+  }
+
+  return scene([child])
 }
 
 function selectionScene(): SceneTreeNodeDto[] {
@@ -316,5 +343,50 @@ describe('SceneTreePanel', () => {
     await flushPromises()
     expect(setCurrentKey.mock.calls).not.toContainEqual([null])
     expect(controller.getCurrentKey()).toBeUndefined()
+  })
+
+  it('flattens a 10,000-level virtual hierarchy without losing search, selection, or reveal', async () => {
+    const nodes = shallowRef(markRaw(deepScene(10_000)))
+    const selectedKey = ref<string | null>(null)
+    const searchQuery = ref('')
+    const requests: string[] = []
+    const Harness = defineComponent({
+      setup() {
+        return () =>
+          h(SceneTreePanel, {
+            nodes: nodes.value,
+            selectedKey: selectedKey.value,
+            searchQuery: searchQuery.value,
+            onRequestSelect: (uuid: ObjectUuid) => requests.push(uuid),
+          })
+      },
+    })
+    const wrapper = mount(Harness)
+    await flushPromises()
+
+    const panel = wrapper.getComponent(SceneTreePanel)
+    const tree = panel.getComponent(ElTreeV2)
+    expect(tree.attributes('data-hierarchy-mode')).toBe('flattened')
+
+    const changedNodes = markRaw(deepScene(10_000))
+    changedNodes[0]!.label = 'Deep workspace'
+    nodes.value = changedNodes
+    searchQuery.value = 'needle'
+    selectedKey.value = 'deep-9999'
+    await nextTick()
+    await flushPromises()
+
+    const target = panel.get('[data-tree-key="deep-9999"]')
+    expect(target.text()).toContain('Deep Target')
+    expect(target.text()).toContain('层级 10000')
+    expect(target.attributes('data-search-match')).toBe('true')
+    expect(
+      target.element.closest('.el-tree-v2__node')?.classList.contains(
+        'is-current',
+      ),
+    ).toBe(true)
+
+    await target.trigger('click')
+    expect(requests).toEqual(['deep-9999'])
   })
 })
