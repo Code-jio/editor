@@ -10,6 +10,7 @@ import {
   type RendererPort,
 } from '@/editor/EditorEngine'
 import { disposeCollectedModelResources } from '@/editor/ResourceRegistry'
+import { SelectionController } from '@/editor/SelectionController'
 import type {
   BatchId,
   CollectedModelResources,
@@ -206,6 +207,36 @@ function mountedEngine(options?: {
 }
 
 describe('EditorEngine scene ownership and indexes', () => {
+  it('snapshots record getters before acquiring caller resources', () => {
+    const { engine } = mountedEngine()
+    const root = new THREE.Group()
+    const tracked = oneGeometryResource()
+    const iterateGeometries = vi.spyOn(
+      tracked.resources.geometries,
+      Symbol.iterator,
+    )
+    const lateGetterError = new Error('late record getter failed')
+    const model = importedModel(root, 'late-getter.glb', tracked.resources)
+    Object.defineProperty(model, 'source', {
+      configurable: true,
+      get() {
+        throw lateGetterError
+      },
+    })
+
+    expect(() => engine.registerModel(model)).toThrow(lateGetterError)
+    expect(iterateGeometries).not.toHaveBeenCalled()
+    expect(root.parent).toBeNull()
+    expect(engine.getObject(root.uuid as ObjectUuid)).toBeUndefined()
+    expect(engine.listModelIds()).toEqual([])
+    expect(tracked.dispose).not.toHaveBeenCalled()
+
+    disposeCollectedModelResources(tracked.resources)
+    expect(tracked.dispose).toHaveBeenCalledTimes(1)
+    expect(() => engine.dispose()).not.toThrow()
+    expect(tracked.dispose).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps caller ownership when record preparation fails', () => {
     const { engine } = mountedEngine()
     const root = new THREE.Group()
@@ -580,6 +611,54 @@ describe('EditorEngine scene ownership and indexes', () => {
 })
 
 describe('EditorEngine selection', () => {
+  it('rolls back and disposes a helper when its childadded event throws', () => {
+    const helperLayer = new THREE.Group()
+    const selected = new THREE.Mesh(
+      new THREE.BoxGeometry(),
+      new THREE.MeshBasicMaterial(),
+    )
+    const addError = new Error('helper childadded failed')
+    let disposeGeometry:
+      | ReturnType<typeof vi.spyOn>
+      | undefined
+    let disposeMaterial:
+      | ReturnType<typeof vi.spyOn>
+      | undefined
+    helperLayer.addEventListener('childadded', (event) => {
+      const helper = event.child as THREE.BoxHelper
+      disposeGeometry = vi.spyOn(helper.geometry, 'dispose')
+      disposeMaterial = vi.spyOn(helper.material, 'dispose')
+      throw addError
+    })
+    const renderedSelections: Array<ObjectUuid | null> = []
+    const requestRender = vi.fn()
+    const controller = new SelectionController({
+      camera: new THREE.PerspectiveCamera(),
+      helperLayer,
+      listModelRoots: () => [selected],
+      resolveObject: (uuid) =>
+        uuid === selected.uuid ? selected : undefined,
+      getViewportRect: () => undefined,
+      onSelectionRendered: (uuid) => renderedSelections.push(uuid),
+      requestRender,
+    })
+
+    expect(() =>
+      controller.setSelection(selected.uuid as ObjectUuid),
+    ).toThrow(addError)
+    expect(helperLayer.children).toHaveLength(0)
+    expect(controller.getSelection()).toBeNull()
+    expect(renderedSelections).toEqual([null])
+    expect(requestRender).toHaveBeenCalledTimes(1)
+    expect(disposeGeometry).toHaveBeenCalledTimes(1)
+    expect(disposeMaterial).toHaveBeenCalledTimes(1)
+
+    expect(() => controller.dispose()).not.toThrow()
+    expect(() => controller.dispose()).not.toThrow()
+    expect(disposeGeometry).toHaveBeenCalledTimes(1)
+    expect(disposeMaterial).toHaveBeenCalledTimes(1)
+  })
+
   it('raycasts real mesh geometry and pick does not mutate selection', () => {
     const { engine, renderer, scheduler } = mountedEngine()
     const root = new THREE.Group()
