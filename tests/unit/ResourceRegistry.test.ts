@@ -110,6 +110,26 @@ describe('ResourceRegistry', () => {
       expect(dispose).toHaveBeenCalledTimes(1)
     }
   })
+
+  it('clears every owned reference when several registry disposers throw', () => {
+    const registry = new ResourceRegistry()
+    const collected = createDisposableResources()
+    collected.disposeSpies[0]?.mockImplementation(() => {
+      throw new Error('first registry cleanup failed')
+    })
+    collected.disposeSpies[1]?.mockImplementation(() => {
+      throw new Error('second registry cleanup failed')
+    })
+    const lease = registry.acquire(collected.resources)
+
+    expect(() => registry.dispose()).toThrow('first registry cleanup failed')
+    expect(() => registry.dispose()).not.toThrow()
+    expect(() => lease.release()).not.toThrow()
+
+    for (const dispose of collected.disposeSpies) {
+      expect(dispose).toHaveBeenCalledTimes(1)
+    }
+  })
 })
 
 describe('disposeCollectedModelResources', () => {
@@ -118,6 +138,27 @@ describe('disposeCollectedModelResources', () => {
 
     disposeCollectedModelResources(uncommitted.resources)
     disposeCollectedModelResources(uncommitted.resources)
+
+    for (const dispose of uncommitted.disposeSpies) {
+      expect(dispose).toHaveBeenCalledTimes(1)
+    }
+  })
+
+  it('attempts every caller-owned cleanup and remains idempotent after errors', () => {
+    const uncommitted = createDisposableResources()
+    uncommitted.disposeSpies[0]?.mockImplementation(() => {
+      throw new Error('first caller cleanup failed')
+    })
+    uncommitted.disposeSpies[1]?.mockImplementation(() => {
+      throw new Error('second caller cleanup failed')
+    })
+
+    expect(() =>
+      disposeCollectedModelResources(uncommitted.resources),
+    ).toThrow('first caller cleanup failed')
+    expect(() =>
+      disposeCollectedModelResources(uncommitted.resources),
+    ).not.toThrow()
 
     for (const dispose of uncommitted.disposeSpies) {
       expect(dispose).toHaveBeenCalledTimes(1)
