@@ -8,6 +8,7 @@ import type { EditorErrorCode } from '@/types/errors'
 import {
   getVirtualBasename,
   getVirtualFilePath,
+  normalizeResourceRequest,
   normalizeVirtualPath,
   resolveVirtualPath,
 } from '@/utils/filePaths'
@@ -127,6 +128,14 @@ function candidatePaths(
   return candidates.map((candidate) => candidate.normalizedPath)
 }
 
+function hasUriScheme(value: string): boolean {
+  return /^[a-z][a-z0-9+.-]*:/iu.test(value)
+}
+
+function isValidDataUri(value: string): boolean {
+  return /^data:[^,\s]*,[\s\S]*$/iu.test(value)
+}
+
 class LocalResourceAttempt implements ResourceAttempt {
   readonly #mainFile: FileDescriptor
   readonly #files: readonly FileDescriptor[]
@@ -166,23 +175,28 @@ class LocalResourceAttempt implements ResourceAttempt {
   resolve(requestUrl: string): string {
     this.#assertActive()
     const trimmedUrl = requestUrl.trim()
+    const normalizedRequest = normalizeResourceRequest(requestUrl)
 
-    if (/^data:/iu.test(trimmedUrl)) {
+    if (this.#ownedUrls.has(requestUrl)) {
       return requestUrl
     }
-    if (
-      /^https?:\/\//iu.test(trimmedUrl) ||
-      trimmedUrl.startsWith('//')
-    ) {
+    if (/^data:/iu.test(normalizedRequest)) {
+      if (
+        requestUrl === trimmedUrl &&
+        /^data:/iu.test(trimmedUrl) &&
+        isValidDataUri(trimmedUrl)
+      ) {
+        return requestUrl
+      }
       throw new ResourceResolutionError(
         'REMOTE_DEPENDENCY_BLOCKED',
         requestUrl,
       )
     }
-    if (/^blob:/iu.test(trimmedUrl)) {
-      if (trimmedUrl === requestUrl && this.#ownedUrls.has(requestUrl)) {
-        return requestUrl
-      }
+    if (
+      normalizedRequest.startsWith('//') ||
+      hasUriScheme(normalizedRequest)
+    ) {
       throw new ResourceResolutionError(
         'REMOTE_DEPENDENCY_BLOCKED',
         requestUrl,

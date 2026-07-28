@@ -40,7 +40,13 @@ export function normalizeSlashes(value: string): string {
 
 export function normalizeVirtualPath(value: string): string {
   const withoutSuffix = stripQueryAndFragment(normalizeSlashes(value))
-  return collapseSegments(decodePercentEscapes(withoutSuffix))
+  const decodedPath = decodePercentEscapes(withoutSuffix)
+  return collapseSegments(normalizeSlashes(decodedPath))
+}
+
+export function normalizeResourceRequest(value: string): string {
+  const decodedRequest = decodePercentEscapes(normalizeSlashes(value.trim()))
+  return normalizeSlashes(decodedRequest)
 }
 
 export function getVirtualFilePath(file: File): string {
