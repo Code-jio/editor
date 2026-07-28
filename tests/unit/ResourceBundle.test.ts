@@ -439,6 +439,10 @@ describe('ResourceBundle dependency resolution', () => {
     'data:application/octet-stream;base64,AA==',
     'data:text/plain;base64,SGVsbG8%3D',
     'data:text/plain;base64,SGVs%0AbG8=',
+    'data:text/plain;base64,SGVs bG8=',
+    'data:text/plain;base64,SGVsbG8',
+    'data:application/octet-stream;base64,AQ',
+    'data:application/octet-stream;base64,AB==',
     'data:;BASE64,',
   ])('passes a valid base64 data URI %s unchanged', (requestUrl) => {
     const { bundle, createObjectURL } = createHarness([
@@ -455,7 +459,9 @@ describe('ResourceBundle dependency resolution', () => {
     'data:text/plain;base64',
     'data:text/plain;base64,%%%',
     'data:text/plain;base64,SGVsbG8===',
-    'data:text/plain;base64,SGVsbG8',
+    'data:text/plain;base64,AA=',
+    'data:text/plain;base64,A',
+    'data:text/plain;base64,AA*=',
     'data:text/plain;base64,SGVsbG8%ZZ',
   ])(
     'blocks an invalid data URI %s before local fallback',
