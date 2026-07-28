@@ -12,7 +12,7 @@ import type {
   ExportArtifact,
   ExportScope,
   FeedbackMessage,
-  FileDescriptor,
+  FileDescriptorDto,
   ImportedModel,
   LoadQueueItem,
   LoadQueueItemDto,
@@ -25,6 +25,7 @@ import type {
   QueueEvent,
   QueueItemId,
   ResourceBundleId,
+  ResourceFileId,
   SceneTreeNodeDto,
   SelectedObjectDto,
   UserDataUpdateResult,
@@ -660,6 +661,7 @@ describe('userDataCodec', () => {
     const batchId = 'batch-1' as BatchId
     const queueItemId = 'queue-1' as QueueItemId
     const bundleId = 'bundle-1' as ResourceBundleId
+    const resourceFileId = 'resource-file-1' as ResourceFileId
     const token = {
       workspaceGeneration: 2,
       operationId: 'export-1',
@@ -697,13 +699,13 @@ describe('userDataCodec', () => {
       recoverable: true,
     } satisfies EditorError
     const fileDescriptor = {
-      file: {} as File,
+      resourceFileId,
       displayName: 'scene.glb',
       virtualPath: 'scene.glb',
       normalizedPath: 'scene.glb',
-      extension: '.glb',
+      extension: 'glb',
       byteLength: 64,
-    } satisfies FileDescriptor
+    } satisfies FileDescriptorDto
     const queueItem = {
       queueItemId,
       batchId,

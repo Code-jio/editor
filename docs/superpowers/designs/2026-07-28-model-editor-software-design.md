@@ -273,7 +273,7 @@ interface LoadQueueItem {
   queueItemId: QueueItemId
   batchId: BatchId
   bundleId: ResourceBundleId
-  mainFile: FileDescriptor
+  mainFile: FileDescriptorDto
   format: ModelSource['format']
   stableOrder: number
   attempt: number
@@ -284,8 +284,10 @@ interface LoadQueueItem {
   error: EditorError | null
 }
 
-interface FileDescriptor {
-  file: File
+type ResourceFileId = Brand<string, 'ResourceFileId'>
+
+interface FileDescriptorDto {
+  resourceFileId: ResourceFileId
   displayName: string
   virtualPath: string
   normalizedPath: string
@@ -293,6 +295,10 @@ interface FileDescriptor {
   byteLength: number
 }
 ```
+
+队列项和历史快照只持有可序列化的 `FileDescriptorDto`，不得持有 `File`。
+`resourceFileId` 在单个 bundle 生命周期内稳定，由 `ResourceBundle` 用于查回私有
+文件索引；DTO 自身不能读取文件，也不能延长文件所有权。
 
 `progress = null` 表示加载器没有可靠的字节级进度，此时界面显示阶段和不定进度，
 不能伪造百分比。
@@ -426,7 +432,7 @@ interface DownloadPort {
 | 真实 `Object3D`、动画、资源租约 | `EditorEngine` | UUID / ModelId 查询 |
 | UUID 到对象、UUID 到模型索引 | `EditorEngine` | 只读查询 |
 | 加载顺序和队列项状态 | `ModelLoadQueue` | 队列快照 |
-| 批次 `File` 和路径索引 | `ResourceBundleRegistry` | 尝试级解析器 |
+| 批次 `File` 和路径索引 | `ResourceBundle`（Registry 只管理其生命周期） | `FileDescriptorDto`、尝试级解析器 |
 | 当前选择 UUID | `EditorSession`，镜像到 Store | 组件 DTO |
 | `userData` 编辑草稿 | `EditorSession`，镜像到 Store | JSON 兼容对象 |
 | 工作区、按钮、反馈状态 | `editorStore` | Vue 响应式状态 |
@@ -543,8 +549,8 @@ Registry 对共享对象使用引用计数。同一模型内重复引用只计�
 interface ResourceBundle {
   readonly bundleId: ResourceBundleId
   readonly batchId: BatchId
-  listMainFiles(): readonly FileDescriptor[]
-  createAttempt(mainFile: FileDescriptor): ResourceAttempt
+  listMainFiles(): readonly FileDescriptorDto[]
+  createAttempt(mainFile: FileDescriptorDto): ResourceAttempt
   release(): void
 }
 
@@ -557,22 +563,29 @@ interface ResourceAttempt {
 }
 ```
 
+真实 `File` 只存在于 `ResourceBundle` 的私有 descriptor 和
+`resourceFileId -> descriptor` 索引中。`listMainFiles()` 不暴露该 descriptor；
+`createAttempt()` 只接收 DTO，并按 `resourceFileId` 查回当前 bundle 的主文件。
+伪造、跨 bundle 或已释放的 ID 均不能重新获得 `File`。
+
 路径处理顺序：
 
 1. 使用 `webkitRelativePath`，不可用时使用 `File.name`。
 2. 将反斜杠转换为 `/`。
 3. 去除查询参数和片段。
 4. 安全解码 URL 编码。
-5. 以主模型虚拟目录解析 `.` 和 `..`。
-6. 首先按大小写敏感的规范化相对路径精确匹配。
-7. 精确路径不存在时，允许唯一的大小写不敏感相对路径匹配并产生警告。
-8. 仍未命中时，依次尝试大小写敏感和不敏感的唯一文件名回退。
-9. 任一回退层级存在多个候选时返回阻断冲突。
-10. `http:`、`https:` 和协议相对 URL 返回远程依赖阻断错误。
-11. 合法 `data:` URI 直接返回，不创建 Blob URL。
+5. 解码后再次规范化反斜杠，再以主模型虚拟目录解析 `.` 和 `..`。
+6. 在任何 basename fallback 前，对请求进行安全规范化和 URI 分类；HTTP(S)
+   scheme、编码 scheme、Windows UNC 和规范化后的协议相对 URL 均阻断。
+7. 合法 `data:` URI 原样返回；明显非法的 `data:` 请求阻断，不进入本地回退。
+8. 首先按大小写敏感的规范化相对路径精确匹配。
+9. 精确路径不存在时，允许唯一的大小写不敏感相对路径匹配并产生警告。
+10. 仍未命中时，依次尝试大小写敏感和不敏感的唯一文件名回退。
+11. 任一回退层级存在多个候选时返回阻断冲突。
 
 Blob URL 属于一次 `ResourceAttempt`，由该尝试统一撤销。批次保留 `File` 引用
-以支持失败项重试，但不会永久保存文件内容。
+以支持失败项重试，但不会永久保存文件内容。`release()` 会幂等销毁 active
+attempt、清空私有文件索引；已进入队列历史的 DTO 可以继续展示，但不能恢复文件。
 
 `ResourceBundleRegistry` 负责创建、按 ID 查询和引用计数批次。队列项处于
 `queued`、`loading` 或可重试的 `failed` 状态时持有批次引用；相关项全部成功、

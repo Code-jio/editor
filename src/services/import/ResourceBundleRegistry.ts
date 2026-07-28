@@ -1,8 +1,7 @@
 import { MAX_BATCH_BYTES } from '@/config/performance'
 import {
-  createFileDescriptor,
   createResourceBundle,
-  isSupportedMainFile,
+  isSupportedMainFileName,
   type ObjectUrlPort,
   type ResourceBundle,
   type ResourceFileReader,
@@ -75,11 +74,12 @@ export class ResourceBundleRegistry {
 
   create(files: readonly File[]): ResourceBundleCreationResult {
     const batchId = this.#batchIdFactory()
-    const descriptors = files.map(createFileDescriptor)
-    const mainFiles = descriptors.filter(isSupportedMainFile)
+    const hasMainFile = files.some((file) =>
+      isSupportedMainFileName(file.name),
+    )
     const warnings = this.#createBatchWarnings(files)
 
-    if (mainFiles.length === 0) {
+    if (!hasMainFile) {
       return {
         ok: false,
         batchId,
