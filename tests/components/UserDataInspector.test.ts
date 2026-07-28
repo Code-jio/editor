@@ -1,4 +1,4 @@
-import { mount, type VueWrapper } from '@vue/test-utils'
+import { mount, type DOMWrapper, type VueWrapper } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 
 import UserDataInspector from '@/components/editor/UserDataInspector.vue'
@@ -39,7 +39,7 @@ function mountInspector(
   })
 }
 
-function rowByKey(wrapper: VueWrapper, key: string): VueWrapper {
+function rowByKey(wrapper: VueWrapper, key: string): DOMWrapper<Element> {
   const row = wrapper
     .findAll('[data-testid="field-row"]')
     .find(
@@ -56,7 +56,7 @@ function rowByKey(wrapper: VueWrapper, key: string): VueWrapper {
   return row
 }
 
-function rowById(wrapper: VueWrapper, id: string): VueWrapper {
+function rowById(wrapper: VueWrapper, id: string): DOMWrapper<Element> {
   const row = wrapper
     .findAll('[data-testid="field-row"]')
     .find((candidate) => candidate.attributes('data-field-id') === id)
@@ -64,6 +64,14 @@ function rowById(wrapper: VueWrapper, id: string): VueWrapper {
     throw new Error(`Missing field row ID: ${id}`)
   }
   return row
+}
+
+function fieldId(row: DOMWrapper<Element>): string {
+  const id = row.attributes('data-field-id')
+  if (id === undefined) {
+    throw new Error('Field row is missing its stable ID')
+  }
+  return id
 }
 
 function latestDraft(wrapper: VueWrapper): JsonObject {
@@ -129,8 +137,8 @@ describe('UserDataInspector', () => {
       baseline: draft,
       jsonText: JSON.stringify(draft, null, 2),
     })
-    const firstId = rowByKey(wrapper, 'first').attributes('data-field-id')
-    const secondId = rowByKey(wrapper, 'second').attributes('data-field-id')
+    const firstId = fieldId(rowByKey(wrapper, 'first'))
+    const secondId = fieldId(rowByKey(wrapper, 'second'))
 
     await wrapper.find('[data-testid="add-field"]').trigger('click')
     expect(
@@ -142,9 +150,7 @@ describe('UserDataInspector', () => {
     await rowByKey(wrapper, 'first')
       .find('[data-testid="field-key"]')
       .setValue('primary')
-    expect(rowByKey(wrapper, 'primary').attributes('data-field-id')).toBe(
-      firstId,
-    )
+    expect(fieldId(rowByKey(wrapper, 'primary'))).toBe(firstId)
 
     const updateCount = wrapper.emitted('update:draft')?.length ?? 0
     await rowByKey(wrapper, 'second')
@@ -163,9 +169,7 @@ describe('UserDataInspector', () => {
     const emitted = latestDraft(wrapper)
     expect(Object.keys(emitted)).toEqual(['primary', 'secondary'])
     await wrapper.setProps({ draft: emitted })
-    expect(rowByKey(wrapper, 'primary').attributes('data-field-id')).toBe(
-      firstId,
-    )
+    expect(fieldId(rowByKey(wrapper, 'primary'))).toBe(firstId)
   })
 
   it('preserves invalid JSON verbatim and blocks apply or mode switching until repaired', async () => {
@@ -285,11 +289,11 @@ describe('UserDataInspector', () => {
 
     await number.setValue('Infinity')
     expect(wrapper.text()).toContain('finite number')
-    expect(wrapper.emitted('update:draft')).toHaveLength(updateCount)
+    expect(wrapper.emitted('update:draft') ?? []).toHaveLength(updateCount)
 
     await number.setValue('NaN')
     expect(wrapper.text()).toContain('finite number')
-    expect(wrapper.emitted('update:draft')).toHaveLength(updateCount)
+    expect(wrapper.emitted('update:draft') ?? []).toHaveLength(updateCount)
 
     await number.setValue('-0')
     expect(Object.is(latestDraft(wrapper).value, 0)).toBe(true)
@@ -316,7 +320,7 @@ describe('UserDataInspector', () => {
       .find('[data-testid="json-editor"]')
       .setValue('{"__proto__":{"polluted":true}}')
 
-    expect(wrapper.emitted('update:draft')).toHaveLength(before)
+    expect(wrapper.emitted('update:draft') ?? []).toHaveLength(before)
     expect(wrapper.text()).toContain('__proto__')
     expect(
       (Object.prototype as Record<string, unknown>).polluted,
@@ -332,7 +336,7 @@ describe('UserDataInspector', () => {
     const input = rowByKey(wrapper, 'name').find(
       '[data-testid="scalar-string"]',
     )
-    const fieldId = rowByKey(wrapper, 'name').attributes('data-field-id')
+    const stableFieldId = fieldId(rowByKey(wrapper, 'name'))
 
     await input.setValue('b')
     const first = latestDraft(wrapper)
@@ -352,7 +356,31 @@ describe('UserDataInspector', () => {
         '[data-testid="scalar-string"]',
       ).element as HTMLInputElement).value,
     ).toBe('c')
-    expect(rowByKey(wrapper, 'name').attributes('data-field-id')).toBe(fieldId)
+    expect(fieldId(rowByKey(wrapper, 'name'))).toBe(stableFieldId)
+
+    const jsonWrapper = mountInspector({
+      mode: 'json',
+      draft: { name: 'a' },
+      baseline: { name: 'a' },
+      jsonText: '{"name":"a"}',
+    })
+    const textarea = jsonWrapper.find('[data-testid="json-editor"]')
+    await textarea.setValue('{"name":"b"}')
+    const firstJsonText = jsonWrapper.emitted('update:json-text')?.at(-1)?.[0]
+    await textarea.setValue('{"name":"c"}')
+    const secondJsonText = jsonWrapper.emitted('update:json-text')?.at(-1)?.[0]
+
+    await jsonWrapper.setProps({ jsonText: firstJsonText as string })
+    expect(
+      (jsonWrapper.find('[data-testid="json-editor"]')
+        .element as HTMLTextAreaElement).value,
+    ).toBe('{"name":"c"}')
+
+    await jsonWrapper.setProps({ jsonText: secondJsonText as string })
+    expect(
+      (jsonWrapper.find('[data-testid="json-editor"]')
+        .element as HTMLTextAreaElement).value,
+    ).toBe('{"name":"c"}')
   })
 
   it('exposes labeled tabs, fields, errors, and a non-spellchecked JSON editor', async () => {
