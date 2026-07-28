@@ -1,4 +1,5 @@
 import { mount } from '@vue/test-utils'
+import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import ModelViewport from '@/components/editor/ModelViewport.vue'
@@ -150,16 +151,19 @@ describe('ModelViewport', () => {
     const glb = new File(['glb'], 'machine.glb')
     const bin = new File(['bin'], 'mesh.bin')
     const png = new File(['png'], 'checker.png')
-    const preventDefault = vi.fn()
-
-    await wrapper.get('[aria-label="三维模型视口"]').trigger('drop', {
-      dataTransfer: {
+    const drop = new Event('drop', {
+      bubbles: true,
+      cancelable: true,
+    })
+    Object.defineProperty(drop, 'dataTransfer', {
+      value: {
         files: [glb, bin, png],
       },
-      preventDefault,
     })
+    wrapper.get('[aria-label="三维模型视口"]').element.dispatchEvent(drop)
+    await nextTick()
 
-    expect(preventDefault).toHaveBeenCalled()
+    expect(drop.defaultPrevented).toBe(true)
     expect(port.appendFiles).toHaveBeenCalledOnce()
     expect(port.appendFiles).toHaveBeenCalledWith([glb, bin, png])
   })
@@ -193,7 +197,7 @@ describe('ModelViewport', () => {
     )
   })
 
-  it('converts a synchronous mount failure into an in-viewport blocking error', () => {
+  it('converts a synchronous mount failure into an in-viewport blocking error', async () => {
     const port = viewportPort({
       mountViewport: vi.fn(() => {
         throw new Error('context unavailable')
@@ -205,6 +209,7 @@ describe('ModelViewport', () => {
         hasModels: false,
       },
     })
+    await nextTick()
 
     expect(wrapper.get('[role="alert"]').text()).toContain(
       '三维视口无法初始化',

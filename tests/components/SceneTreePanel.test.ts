@@ -197,9 +197,11 @@ describe('SceneTreePanel', () => {
     expect(groupRow.attributes('data-search-visible')).toBe('true')
     expect(targetRow.attributes('data-search-match')).toBe('true')
     expect(siblingRow.attributes('data-search-visible')).toBe('false')
-    expect(siblingRow.element.closest('.el-tree-node')).toHaveClass(
-      'is-hidden',
-    )
+    expect(
+      siblingRow.element
+        .closest('.el-tree-node')
+        ?.classList.contains('is-hidden'),
+    ).toBe(true)
   })
 
   it('rolls an optimistic Tree highlight back to the authoritative selection', async () => {
@@ -226,13 +228,15 @@ describe('SceneTreePanel', () => {
     expect(
       wrapper
         .get('[data-tree-key="old"]')
-        .element.closest('.el-tree-node'),
-    ).toHaveClass('is-current')
+        .element.closest('.el-tree-node')
+        ?.classList.contains('is-current'),
+    ).toBe(true)
     expect(
       wrapper
         .get('[data-tree-key="next"]')
-        .element.closest('.el-tree-node'),
-    ).not.toHaveClass('is-current')
+        .element.closest('.el-tree-node')
+        ?.classList.contains('is-current'),
+    ).toBe(false)
   })
 
   it('expands selected ancestors, reveals a standard-tree node, and reports keys', async () => {
@@ -257,8 +261,9 @@ describe('SceneTreePanel', () => {
     expect(
       wrapper
         .get('[data-tree-key="target"]')
-        .element.closest('.el-tree-node'),
-    ).toHaveClass('is-current')
+        .element.closest('.el-tree-node')
+        ?.classList.contains('is-current'),
+    ).toBe(true)
   })
 
   it('uses TreeV2 explicit data, expanded, current, and scroll APIs', async () => {
@@ -273,10 +278,22 @@ describe('SceneTreePanel', () => {
     await flushPromises()
 
     const tree = wrapper.getComponent(ElTreeV2)
-    const setData = vi.spyOn(tree.vm, 'setData')
-    const setExpandedKeys = vi.spyOn(tree.vm, 'setExpandedKeys')
-    const setCurrentKey = vi.spyOn(tree.vm, 'setCurrentKey')
-    const scrollToNode = vi.spyOn(tree.vm, 'scrollToNode')
+    const controller = (
+      tree.vm as unknown as {
+        $: {
+          exposed: {
+            setData: (data: SceneTreeNodeDto[]) => void
+            setExpandedKeys: (keys: string[]) => void
+            setCurrentKey: (key: string | null) => void
+            scrollToNode: (key: string, strategy: string) => void
+          }
+        }
+      }
+    ).$.exposed
+    const setData = vi.spyOn(controller, 'setData')
+    const setExpandedKeys = vi.spyOn(controller, 'setExpandedKeys')
+    const setCurrentKey = vi.spyOn(controller, 'setCurrentKey')
+    const scrollToNode = vi.spyOn(controller, 'scrollToNode')
     const changedNodes = flatScene(3_000)
     changedNodes[0]!.label = '工作区'
 
@@ -293,5 +310,9 @@ describe('SceneTreePanel', () => {
     )
     expect(setCurrentKey).toHaveBeenCalledWith('object-2999')
     expect(scrollToNode).toHaveBeenCalledWith('object-2999', 'smart')
+
+    await wrapper.setProps({ selectedKey: null })
+    await flushPromises()
+    expect(setCurrentKey).toHaveBeenLastCalledWith(null)
   })
 })
