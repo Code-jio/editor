@@ -284,7 +284,8 @@ describe('SceneTreePanel', () => {
           exposed: {
             setData: (data: SceneTreeNodeDto[]) => void
             setExpandedKeys: (keys: string[]) => void
-            setCurrentKey: (key: string | null) => void
+            setCurrentKey: (key: string) => void
+            getCurrentKey: () => string | undefined
             scrollToNode: (key: string, strategy: string) => void
           }
         }
@@ -313,6 +314,7 @@ describe('SceneTreePanel', () => {
 
     await wrapper.setProps({ selectedKey: null })
     await flushPromises()
-    expect(setCurrentKey).toHaveBeenLastCalledWith(null)
+    expect(setCurrentKey.mock.calls).not.toContainEqual([null])
+    expect(controller.getCurrentKey()).toBeUndefined()
   })
 })
