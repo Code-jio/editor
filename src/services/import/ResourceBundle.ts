@@ -650,18 +650,33 @@ export class LocalResourceBundle implements ResourceBundle {
     }
     this.#released = true
 
-    for (const attempt of [...this.#attempts]) {
-      attempt.dispose()
+    const errors: unknown[] = []
+    try {
+      for (const attempt of [...this.#attempts]) {
+        try {
+          attempt.dispose()
+        } catch (error) {
+          errors.push(error)
+        }
+      }
+    } finally {
+      this.#attempts.clear()
+      this.#filesById.clear()
+      this.#mainFileIds.clear()
+      this.#pathIndexes.exactRelativePath.clear()
+      this.#pathIndexes.insensitiveRelativePath.clear()
+      this.#pathIndexes.exactBasename.clear()
+      this.#pathIndexes.insensitiveBasename.clear()
+      this.#mainFiles = []
+      this.#files = []
     }
-    this.#attempts.clear()
-    this.#filesById.clear()
-    this.#mainFileIds.clear()
-    this.#pathIndexes.exactRelativePath.clear()
-    this.#pathIndexes.insensitiveRelativePath.clear()
-    this.#pathIndexes.exactBasename.clear()
-    this.#pathIndexes.insensitiveBasename.clear()
-    this.#mainFiles = []
-    this.#files = []
+
+    if (errors.length > 0) {
+      throw new AggregateError(
+        errors,
+        'One or more resource attempts could not be disposed.',
+      )
+    }
   }
 }
 

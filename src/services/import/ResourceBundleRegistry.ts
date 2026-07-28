@@ -158,12 +158,17 @@ export class ResourceBundleRegistry {
     if (entry === undefined || options.retryable === true) {
       return
     }
-    if (!entry.references.delete(referenceId)) {
+    if (!entry.references.has(referenceId)) {
       return
     }
-    if (entry.references.size === 0) {
-      this.release(bundleId)
+    if (entry.references.size > 1) {
+      entry.references.delete(referenceId)
+      return
     }
+
+    // Keep the final reference until external cleanup succeeds. A thrown
+    // release therefore leaves a complete, retryable registry entry.
+    this.release(bundleId)
   }
 
   release(bundleId: ResourceBundleId): void {
@@ -178,8 +183,21 @@ export class ResourceBundleRegistry {
   }
 
   dispose(): void {
+    const errors: unknown[] = []
+
     for (const bundleId of [...this.#entries.keys()]) {
-      this.release(bundleId)
+      try {
+        this.release(bundleId)
+      } catch (error) {
+        errors.push(error)
+      }
+    }
+
+    if (errors.length > 0) {
+      throw new AggregateError(
+        errors,
+        'One or more resource bundles could not be released.',
+      )
     }
   }
 
