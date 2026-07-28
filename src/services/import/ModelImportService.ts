@@ -35,14 +35,73 @@ export interface ImportContext {
 export interface ModelImportServiceOptions {
   readonly adapters?: readonly ModelImportAdapter[]
   readonly loadingManagerFactory?: () => THREE.LoadingManager
+  readonly loadingActivity?: LoadingActivityOptions
+}
+
+export interface LoadingActivityScheduler {
+  now(): number
+  schedule(callback: () => void, delayMs: number): () => void
+}
+
+export interface LoadingActivityOptions {
+  readonly scheduler?: LoadingActivityScheduler
+  readonly quietTurns?: number
+  readonly timeoutMs?: number
 }
 
 interface LoadingActivity {
   waitForIdle(): Promise<void>
 }
 
+interface ResolvedLoadingActivityOptions {
+  readonly scheduler: LoadingActivityScheduler
+  readonly quietTurns: number
+  readonly timeoutMs: number
+}
+
+const DEFAULT_LOADING_ACTIVITY_SCHEDULER: LoadingActivityScheduler = {
+  now: () => performance.now(),
+  schedule(callback, delayMs) {
+    const handle = setTimeout(callback, delayMs)
+    return () => clearTimeout(handle)
+  },
+}
+const DEFAULT_LOADING_ACTIVITY_QUIET_TURNS = 2
+const DEFAULT_LOADING_ACTIVITY_TIMEOUT_MS = 30_000
+
+function positiveFiniteNumber(
+  value: number | undefined,
+  fallback: number,
+): number {
+  return typeof value === 'number' &&
+    Number.isFinite(value) &&
+    value > 0
+    ? value
+    : fallback
+}
+
+function resolveLoadingActivityOptions(
+  options: LoadingActivityOptions | undefined,
+): ResolvedLoadingActivityOptions {
+  return {
+    scheduler:
+      options?.scheduler ?? DEFAULT_LOADING_ACTIVITY_SCHEDULER,
+    quietTurns: Math.ceil(
+      positiveFiniteNumber(
+        options?.quietTurns,
+        DEFAULT_LOADING_ACTIVITY_QUIET_TURNS,
+      ),
+    ),
+    timeoutMs: positiveFiniteNumber(
+      options?.timeoutMs,
+      DEFAULT_LOADING_ACTIVITY_TIMEOUT_MS,
+    ),
+  }
+}
+
 function trackLoadingActivity(
   manager: THREE.LoadingManager,
+  options: ResolvedLoadingActivityOptions,
 ): LoadingActivity {
   const itemStart = manager.itemStart.bind(manager)
   const itemEnd = manager.itemEnd.bind(manager)
@@ -53,17 +112,25 @@ function trackLoadingActivity(
   }>()
   const failedUrls: string[] = []
   let activeItems = 0
+  let activityRevision = 0
+
+  const loadingFailure = (): Error | undefined =>
+    failedUrls.length === 0
+      ? undefined
+      : new Error(
+          `Failed to load model dependencies: ${failedUrls.join(', ')}`,
+        )
+
+  const timeoutFailure = (): Error =>
+    new Error(
+      `Model dependency loading timed out after ${options.timeoutMs} ms.`,
+    )
 
   const settle = (): void => {
     if (activeItems !== 0) {
       return
     }
-    const failure =
-      failedUrls.length === 0
-        ? undefined
-        : new Error(
-            `Failed to load model dependencies: ${failedUrls.join(', ')}`,
-          )
+    const failure = loadingFailure()
     for (const waiter of waiters) {
       if (failure === undefined) {
         waiter.resolve()
@@ -77,35 +144,132 @@ function trackLoadingActivity(
   manager.itemStart = (url) => {
     itemStart(url)
     activeItems += 1
+    activityRevision += 1
   }
   manager.itemEnd = (url) => {
     try {
       itemEnd(url)
     } finally {
       activeItems = Math.max(0, activeItems - 1)
+      activityRevision += 1
       settle()
     }
   }
   manager.itemError = (url) => {
     failedUrls.push(url)
+    activityRevision += 1
     itemError(url)
   }
 
-  return {
-    async waitForIdle(): Promise<void> {
-      await Promise.resolve()
-      if (activeItems === 0) {
-        settle()
-        if (failedUrls.length > 0) {
-          throw new Error(
-            `Failed to load model dependencies: ${failedUrls.join(', ')}`,
+  const waitForScheduledTurn = (deadline: number): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      const remaining = deadline - options.scheduler.now()
+      if (remaining <= 0) {
+        reject(timeoutFailure())
+        return
+      }
+
+      let settled = false
+      let cancelTurn = (): void => undefined
+      let cancelTimeout = (): void => undefined
+      const finish = (operation: () => void): void => {
+        if (settled) {
+          return
+        }
+        settled = true
+        cancelTurn()
+        cancelTimeout()
+        operation()
+      }
+
+      try {
+        cancelTurn = options.scheduler.schedule(
+          () => finish(resolve),
+          0,
+        )
+        if (!settled) {
+          cancelTimeout = options.scheduler.schedule(
+            () => finish(() => reject(timeoutFailure())),
+            remaining,
           )
+        }
+      } catch (error: unknown) {
+        finish(() => reject(error))
+      }
+    })
+
+  const waitForActiveItems = (deadline: number): Promise<void> =>
+    new Promise<void>((resolve, reject) => {
+      if (activeItems === 0) {
+        const failure = loadingFailure()
+        if (failure === undefined) {
+          resolve()
+        } else {
+          reject(failure)
         }
         return
       }
-      await new Promise<void>((resolve, reject) => {
-        waiters.add({ resolve, reject })
-      })
+
+      const remaining = deadline - options.scheduler.now()
+      if (remaining <= 0) {
+        reject(timeoutFailure())
+        return
+      }
+
+      let settled = false
+      let cancelTimeout = (): void => undefined
+      const waiter = {
+        resolve: () => finish(resolve),
+        reject: (error: Error) => finish(() => reject(error)),
+      }
+      const finish = (operation: () => void): void => {
+        if (settled) {
+          return
+        }
+        settled = true
+        waiters.delete(waiter)
+        cancelTimeout()
+        operation()
+      }
+
+      waiters.add(waiter)
+      try {
+        cancelTimeout = options.scheduler.schedule(
+          () => finish(() => reject(timeoutFailure())),
+          remaining,
+        )
+      } catch (error: unknown) {
+        finish(() => reject(error))
+      }
+    })
+
+  return {
+    async waitForIdle(): Promise<void> {
+      const deadline =
+        options.scheduler.now() + options.timeoutMs
+      let quietTurns = 0
+      let observedRevision = activityRevision
+
+      while (quietTurns < options.quietTurns) {
+        await waitForScheduledTurn(deadline)
+        if (activeItems > 0) {
+          await waitForActiveItems(deadline)
+          quietTurns = 0
+          observedRevision = activityRevision
+          continue
+        }
+
+        const failure = loadingFailure()
+        if (failure !== undefined) {
+          throw failure
+        }
+        if (activityRevision === observedRevision) {
+          quietTurns += 1
+        } else {
+          quietTurns = 0
+          observedRevision = activityRevision
+        }
+      }
     },
   }
 }
@@ -123,6 +287,7 @@ function modelSource(item: LoadQueueItem): ModelSource {
 export class ModelImportService {
   readonly #adapters: readonly ModelImportAdapter[]
   readonly #loadingManagerFactory: () => THREE.LoadingManager
+  readonly #loadingActivity: ResolvedLoadingActivityOptions
 
   constructor(options: ModelImportServiceOptions = {}) {
     this.#adapters = options.adapters ?? [
@@ -132,6 +297,9 @@ export class ModelImportService {
     ]
     this.#loadingManagerFactory =
       options.loadingManagerFactory ?? (() => new THREE.LoadingManager())
+    this.#loadingActivity = resolveLoadingActivityOptions(
+      options.loadingActivity,
+    )
   }
 
   async import(
@@ -150,7 +318,10 @@ export class ModelImportService {
     }
 
     const manager = this.#loadingManagerFactory()
-    const activity = trackLoadingActivity(manager)
+    const activity = trackLoadingActivity(
+      manager,
+      this.#loadingActivity,
+    )
     manager.setURLModifier((url) =>
       resolveAdapterUrl(manager, attempt, url),
     )

@@ -1035,6 +1035,64 @@ describe('ModelImportService production adapters', () => {
     })
   })
 
+  it('finishes an inactive manager after two cancellable quiet turns', async () => {
+    const scheduledDelays: number[] = []
+    let cancellations = 0
+    const scheduler = {
+      now: () => performance.now(),
+      schedule(callback: () => void, delayMs: number) {
+        scheduledDelays.push(delayMs)
+        const handle = setTimeout(callback, delayMs)
+        return () => {
+          cancellations += 1
+          clearTimeout(handle)
+        }
+      },
+    }
+    const adapter: ModelImportAdapter = {
+      formats: ['glb'],
+      parse: async () => ({
+        root: new THREE.Group(),
+        animations: [],
+        warnings: [],
+      }),
+    }
+    const service = new ModelImportService({
+      adapters: [adapter],
+      loadingActivity: {
+        scheduler,
+        quietTurns: 2,
+        timeoutMs: 100,
+      },
+    })
+    const attempt: ResourceAttempt = {
+      readMainAsArrayBuffer: async () => new ArrayBuffer(0),
+      readMainAsText: async () => '',
+      resolve: (url) => url,
+      listResolutionWarnings: () => [],
+      dispose: () => undefined,
+    }
+    const mainFile: FileDescriptorDto = {
+      resourceFileId: 'resource-inactive-manager',
+      displayName: 'inactive-manager.glb',
+      virtualPath: 'inactive-manager.glb',
+      normalizedPath: 'inactive-manager.glb',
+      extension: 'glb',
+      byteLength: 0,
+    } as FileDescriptorDto
+
+    const imported = await service.import(
+      queueItem(mainFile),
+      attempt,
+      context([]),
+    )
+
+    expect(scheduledDelays.filter((delay) => delay === 0)).toHaveLength(2)
+    expect(scheduledDelays.filter((delay) => delay > 0)).toHaveLength(2)
+    expect(cancellations).toBe(4)
+    disposeCollectedModelResources(imported.resources)
+  })
+
   it('rejects a queue item whose declared format does not match its main-file extension', async () => {
     const attempt: ResourceAttempt = {
       readMainAsArrayBuffer: async () => new ArrayBuffer(0),
@@ -1120,13 +1178,27 @@ describe('ModelImportService production adapters', () => {
     disposeCollectedModelResources(second.resources)
   })
 
-  it('restores every global Blob URL hook and releases the capture mutex when one restoration throws', async () => {
+  it('attempts every Blob URL cleanup and releases the capture mutex when restoration permanently throws', async () => {
     const failingGltf = new File(
       [
         JSON.stringify({
           asset: { version: '2.0' },
           buffers: [{ uri: 'missing.bin', byteLength: 12 }],
           bufferViews: [{ buffer: 0, byteLength: 12 }],
+          accessors: [
+            {
+              bufferView: 0,
+              componentType: 5126,
+              count: 1,
+              type: 'VEC3',
+            },
+          ],
+          meshes: [
+            { primitives: [{ attributes: { POSITION: 0 } }] },
+          ],
+          nodes: [{ mesh: 0 }],
+          scenes: [{ nodes: [0] }],
+          scene: 0,
         }),
       ],
       'restore-failure.gltf',
@@ -1174,7 +1246,7 @@ describe('ModelImportService production adapters', () => {
       get: () => visibleRevokeObjectUrl,
       set(value: typeof URL.revokeObjectURL) {
         revokeAssignments += 1
-        if (revokeAssignments === 2) {
+        if (revokeAssignments >= 2) {
           throw new Error('restore setter failed')
         }
         visibleRevokeObjectUrl = value
@@ -1227,7 +1299,7 @@ describe('ModelImportService production adapters', () => {
         }),
       ])
 
-      expect(secondResult).toBe('succeeded')
+      expect(secondResult).toBe('rejected')
     } finally {
       Object.defineProperty(URL, 'createObjectURL', createDescriptor)
       Object.defineProperty(URL, 'revokeObjectURL', revokeDescriptor)

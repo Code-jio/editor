@@ -70,19 +70,28 @@ export function toModelImportError(
   item: LoadQueueItem,
   error: unknown,
 ): ModelImportError {
-  if (error instanceof ModelImportError) {
-    return error
+  let primaryError = error
+  while (
+    primaryError instanceof AggregateError &&
+    primaryError.errors.length > 0
+  ) {
+    primaryError = primaryError.errors[0]
+  }
+  if (primaryError instanceof ModelImportError) {
+    return error === primaryError
+      ? primaryError
+      : new ModelImportError(primaryError, error)
   }
 
   let code: EditorErrorCode = 'MODEL_PARSE_FAILED'
   let resourcePath = item.mainFile.normalizedPath
   let recoverable = true
 
-  if (error instanceof ResourceResolutionError) {
-    code = error.code
-    resourcePath = error.resourcePath
-    recoverable = error.recoverable
-  } else if (error instanceof MainFileReadError) {
+  if (primaryError instanceof ResourceResolutionError) {
+    code = primaryError.code
+    resourcePath = primaryError.resourcePath
+    recoverable = primaryError.recoverable
+  } else if (primaryError instanceof MainFileReadError) {
     code = 'FILE_READ_FAILED'
   }
 
@@ -96,7 +105,9 @@ export function toModelImportError(
       },
       userMessage: USER_MESSAGES[code],
       technicalMessage: errorMessage(
-        error instanceof MainFileReadError ? error.cause : error,
+        primaryError instanceof MainFileReadError
+          ? primaryError.cause
+          : primaryError,
       ),
       resourcePath,
       recoverable,
