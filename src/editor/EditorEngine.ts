@@ -99,8 +99,31 @@ function modelIdForOrdinal(instanceOrdinal: number): ModelId {
   return `model-${instanceOrdinal}-${THREE.MathUtils.generateUUID()}` as ModelId
 }
 
-function objectUuid(object: THREE.Object3D): ObjectUuid {
-  return object.uuid as ObjectUuid
+interface PreparedObjectIndex {
+  readonly object: THREE.Object3D
+  readonly previousUuid: string
+  readonly uuid: ObjectUuid
+}
+
+interface PreparedModelIndexes {
+  readonly entries: readonly PreparedObjectIndex[]
+  readonly warnings: readonly EditorWarning[]
+}
+
+function runCleanupActions(actions: readonly (() => void)[]): void {
+  let firstError: unknown
+
+  for (const action of actions) {
+    try {
+      action()
+    } catch (error: unknown) {
+      firstError ??= error
+    }
+  }
+
+  if (firstError !== undefined) {
+    throw firstError
+  }
 }
 
 export class EditorEngine {
@@ -225,34 +248,65 @@ export class EditorEngine {
     this.assertActive()
 
     const instanceOrdinal = this.nextInstanceOrdinal
-    this.nextInstanceOrdinal += 1
     const modelId = modelIdForOrdinal(instanceOrdinal)
-    const lease = this.resources.acquire(model.resources)
-    const conflictWarnings: EditorWarning[] = []
+    const animations = [...model.animations]
+    const preparedIndexes = this.prepareModelObjectIndexes(
+      model.root,
+      modelId,
+    )
+    const warnings = [...model.warnings, ...preparedIndexes.warnings]
+    const appliedUuids: PreparedObjectIndex[] = []
 
     try {
-      this.indexModelObjects(model.root, modelId, conflictWarnings)
-      this.modelLayer.add(model.root)
+      for (const entry of preparedIndexes.entries) {
+        if (entry.previousUuid === entry.uuid) {
+          continue
+        }
+        entry.object.uuid = entry.uuid
+        appliedUuids.push(entry)
+      }
 
-      const record: ModelRecord = {
+      this.modelLayer.add(model.root)
+      for (const entry of preparedIndexes.entries) {
+        this.objects.set(entry.uuid, entry.object)
+        this.objectModels.set(entry.uuid, modelId)
+      }
+
+      const lease = this.resources.acquire(model.resources)
+      this.models.set(modelId, {
         modelId,
         instanceOrdinal,
         source: model.source,
         root: model.root,
-        animations: [...model.animations],
+        animations,
         statistics: model.statistics,
-        warnings: [...model.warnings, ...conflictWarnings],
+        warnings,
         resourceLease: lease,
         contentRevision: 0,
         exportedRevision: 0,
-      }
-      this.models.set(modelId, record)
+      })
     } catch (error: unknown) {
-      lease.release()
-      this.removeObjectIndexes(model.root)
+      try {
+        runCleanupActions([
+          () => this.rollbackObjectIndexes(preparedIndexes.entries, modelId),
+          () => {
+            if (model.root.parent === this.modelLayer) {
+              this.modelLayer.remove(model.root)
+            }
+          },
+          () => {
+            for (const entry of [...appliedUuids].reverse()) {
+              entry.object.uuid = entry.previousUuid
+            }
+          },
+        ])
+      } catch {
+        // Rollback is best effort; the transaction's original failure wins.
+      }
       throw error
     }
 
+    this.nextInstanceOrdinal += 1
     this.events.emit({ type: 'model-added', modelId })
     this.requestRender()
     return modelId
@@ -265,25 +319,33 @@ export class EditorEngine {
     }
 
     const selectedUuid = this.selection.getSelection()
-    if (
+    const clearSelection =
       selectedUuid !== null &&
       this.objectModels.get(selectedUuid) === modelId
-    ) {
-      this.selection.setSelection(null)
-    }
 
-    record.root.removeFromParent()
-    this.removeObjectIndexes(record.root)
-    this.models.delete(modelId)
-    record.resourceLease.release()
-    this.events.emit({ type: 'model-removed', modelId })
-    this.requestRender()
+    runCleanupActions([
+      () => {
+        if (clearSelection) {
+          this.selection.setSelection(null)
+        }
+      },
+      () => record.root.removeFromParent(),
+      () => this.removeModelObjectIndexes(modelId),
+      () => {
+        this.models.delete(modelId)
+      },
+      () => record.resourceLease.release(),
+      () => this.events.emit({ type: 'model-removed', modelId }),
+      () => this.requestRender(),
+    ])
   }
 
   clearModels(): void {
-    for (const modelId of [...this.models.keys()]) {
-      this.removeModel(modelId)
-    }
+    runCleanupActions(
+      [...this.models.keys()].map(
+        (modelId) => () => this.removeModel(modelId),
+      ),
+    )
   }
 
   getObject(uuid: ObjectUuid): THREE.Object3D | undefined {
@@ -410,41 +472,49 @@ export class EditorEngine {
     }
     this.disposed = true
 
-    if (this.frameRequestId !== undefined) {
-      this.cancelRender(this.frameRequestId)
-      this.frameRequestId = undefined
-    }
+    const frameRequestId = this.frameRequestId
+    this.frameRequestId = undefined
     this.renderQueued = false
-    this.selection.dispose()
-    this.clearModels()
-    this.resources.dispose()
-
-    if (this.controls !== undefined) {
-      this.controls.removeEventListener(
-        'change',
-        this.handleControlsChange,
-      )
-      this.controls.dispose()
-      this.controls = undefined
-    }
-
-    if (this.renderer !== undefined) {
-      this.renderer.domElement.removeEventListener(
-        'webglcontextlost',
-        this.handleContextLost,
-      )
-      this.renderer.domElement.removeEventListener(
-        'webglcontextrestored',
-        this.handleContextRestored,
-      )
-      this.renderer.domElement.remove()
-      this.renderer.dispose()
-      this.renderer = undefined
-    }
-
+    const controls = this.controls
+    this.controls = undefined
+    const renderer = this.renderer
+    this.renderer = undefined
     this.container = undefined
-    this.scene.clear()
-    this.events.clear()
+
+    runCleanupActions([
+      () => {
+        if (frameRequestId !== undefined) {
+          this.cancelRender(frameRequestId)
+        }
+      },
+      () => this.selection.dispose(),
+      () => this.clearModels(),
+      () => this.resources.dispose(),
+      () => {
+        controls?.removeEventListener(
+          'change',
+          this.handleControlsChange,
+        )
+      },
+      () => controls?.dispose(),
+      () => {
+        renderer?.domElement.removeEventListener(
+          'webglcontextlost',
+          this.handleContextLost,
+        )
+      },
+      () => {
+        renderer?.domElement.removeEventListener(
+          'webglcontextrestored',
+          this.handleContextRestored,
+        )
+      },
+      () => renderer?.domElement.remove(),
+      () => renderer?.dispose(),
+      () => this.modelLayer.removeFromParent(),
+      () => this.helperLayer.removeFromParent(),
+      () => this.events.clear(),
+    ])
   }
 
   private assertActive(): void {
@@ -453,12 +523,13 @@ export class EditorEngine {
     }
   }
 
-  private indexModelObjects(
+  private prepareModelObjectIndexes(
     root: THREE.Object3D,
     modelId: ModelId,
-    warnings: EditorWarning[],
-  ): void {
+  ): PreparedModelIndexes {
     const reservedUuids = new Set<string>(this.objects.keys())
+    const entries: PreparedObjectIndex[] = []
+    const warnings: EditorWarning[] = []
 
     const visit = (
       object: THREE.Object3D,
@@ -469,10 +540,11 @@ export class EditorEngine {
         !regenerateWithAncestor && reservedUuids.has(previousUuid)
       const regenerate = regenerateWithAncestor || hasConflict
 
+      let uuid = previousUuid
       if (regenerate) {
         do {
-          object.uuid = THREE.MathUtils.generateUUID()
-        } while (reservedUuids.has(object.uuid))
+          uuid = THREE.MathUtils.generateUUID()
+        } while (reservedUuids.has(uuid))
       }
 
       if (hasConflict) {
@@ -482,14 +554,17 @@ export class EditorEngine {
             `Runtime UUID conflict for ${previousUuid}; reassigned the ` +
             'conflicting object and its descendants.',
           modelId,
-          objectUuid: objectUuid(object),
+          objectUuid: uuid as ObjectUuid,
         })
       }
 
-      const uuid = objectUuid(object)
+      const brandedUuid = uuid as ObjectUuid
       reservedUuids.add(uuid)
-      this.objects.set(uuid, object)
-      this.objectModels.set(uuid, modelId)
+      entries.push({
+        object,
+        previousUuid,
+        uuid: brandedUuid,
+      })
 
       for (const child of object.children) {
         visit(child, regenerate)
@@ -497,16 +572,31 @@ export class EditorEngine {
     }
 
     visit(root, false)
+    return { entries, warnings }
   }
 
-  private removeObjectIndexes(root: THREE.Object3D): void {
-    root.traverse((object) => {
-      const uuid = objectUuid(object)
-      if (this.objects.get(uuid) === object) {
-        this.objects.delete(uuid)
-        this.objectModels.delete(uuid)
+  private rollbackObjectIndexes(
+    entries: readonly PreparedObjectIndex[],
+    modelId: ModelId,
+  ): void {
+    for (const entry of entries) {
+      if (
+        this.objects.get(entry.uuid) === entry.object &&
+        this.objectModels.get(entry.uuid) === modelId
+      ) {
+        this.objects.delete(entry.uuid)
+        this.objectModels.delete(entry.uuid)
       }
-    })
+    }
+  }
+
+  private removeModelObjectIndexes(modelId: ModelId): void {
+    for (const [uuid, ownerModelId] of this.objectModels) {
+      if (ownerModelId === modelId) {
+        this.objectModels.delete(uuid)
+        this.objects.delete(uuid)
+      }
+    }
   }
 
   private frameObjects(objects: readonly THREE.Object3D[]): void {

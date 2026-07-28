@@ -31,6 +31,22 @@ export interface SelectionControllerOptions {
 const HELPER_LAYER = 1
 const SELECTION_HELPER_NAME = 'editor-selection-helper'
 
+function runCleanupActions(actions: readonly (() => void)[]): void {
+  let firstError: unknown
+
+  for (const action of actions) {
+    try {
+      action()
+    } catch (error: unknown) {
+      firstError ??= error
+    }
+  }
+
+  if (firstError !== undefined) {
+    throw firstError
+  }
+}
+
 function isRaycastTarget(object: THREE.Object3D): boolean {
   return (
     object instanceof THREE.Mesh ||
@@ -100,20 +116,38 @@ export class SelectionController {
       return
     }
 
-    this.removeHelper()
+    let firstError: unknown
+    try {
+      this.removeHelper()
+    } catch (error: unknown) {
+      firstError = error
+    }
+
     const object = uuid === null ? undefined : this.options.resolveObject(uuid)
     this.selectedUuid = object === undefined ? null : uuid
 
     if (object !== undefined) {
-      const helper = new THREE.BoxHelper(object, 0x35c9ff)
-      helper.name = SELECTION_HELPER_NAME
-      helper.layers.set(HELPER_LAYER)
-      this.options.helperLayer.add(helper)
-      this.helper = helper
+      try {
+        const helper = new THREE.BoxHelper(object, 0x35c9ff)
+        helper.name = SELECTION_HELPER_NAME
+        helper.layers.set(HELPER_LAYER)
+        this.options.helperLayer.add(helper)
+        this.helper = helper
+      } catch (error: unknown) {
+        firstError ??= error
+        this.selectedUuid = null
+      }
     }
 
-    this.options.onSelectionRendered(this.selectedUuid)
-    this.options.requestRender()
+    runCleanupActions([
+      () => {
+        if (firstError !== undefined) {
+          throw firstError
+        }
+      },
+      () => this.options.onSelectionRendered(this.selectedUuid),
+      () => this.options.requestRender(),
+    ])
   }
 
   getSelection(): ObjectUuid | null {
@@ -134,13 +168,16 @@ export class SelectionController {
   }
 
   private removeHelper(): void {
-    if (this.helper === undefined) {
+    const helper = this.helper
+    if (helper === undefined) {
       return
     }
 
-    this.helper.removeFromParent()
-    this.helper.geometry.dispose()
-    this.helper.material.dispose()
     this.helper = undefined
+    runCleanupActions([
+      () => helper.removeFromParent(),
+      () => helper.geometry.dispose(),
+      () => helper.material.dispose(),
+    ])
   }
 }
