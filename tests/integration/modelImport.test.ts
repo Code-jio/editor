@@ -32,6 +32,7 @@ import type {
   FileDescriptorDto,
   LoadPhase,
   LoadQueueItem,
+  QueueItemId,
   ResourceBundleId,
 } from '@/types/editor'
 
@@ -120,9 +121,10 @@ async function createHarness(
 
 function queueItem(mainFile: FileDescriptorDto): LoadQueueItem {
   return {
-    queueItemId: `queue-${mainFile.normalizedPath}`,
-    batchId: 'batch-fixture',
-    bundleId: `bundle-${mainFile.normalizedPath}`,
+    queueItemId: `queue-${mainFile.normalizedPath}` as QueueItemId,
+    batchId: 'batch-fixture' as BatchId,
+    bundleId:
+      `bundle-${mainFile.normalizedPath}` as ResourceBundleId,
     mainFile,
     format: mainFile.extension as LoadQueueItem['format'],
     stableOrder: 0,
@@ -132,7 +134,7 @@ function queueItem(mainFile: FileDescriptorDto): LoadQueueItem {
     progress: null,
     warnings: [],
     error: null,
-  } as LoadQueueItem
+  }
 }
 
 function context(phases: LoadPhase[]): ImportContext {
@@ -203,6 +205,7 @@ function installNetworkProbe(): {
     },
   })
   XMLHttpRequest.prototype.open = function open(
+    this: XMLHttpRequest,
     method: string,
     url: string | URL,
     ...rest: unknown[]
@@ -227,6 +230,9 @@ describe('ModelImportService production adapters', () => {
       [{ url: triangleGlbUrl, virtualPath: 'triangle.glb' }],
       'triangle.glb',
     )
+    const createObjectUrl = vi.spyOn(URL, 'createObjectURL')
+    const revokeObjectUrl = vi.spyOn(URL, 'revokeObjectURL')
+    const visibleCreateObjectUrl = URL.createObjectURL
 
     const imported = await new ModelImportService().import(
       harness.item,
@@ -245,6 +251,14 @@ describe('ModelImportService production adapters', () => {
       'resolving-dependencies',
       'parsing',
     ])
+    expect(harness.createdUrls).toEqual([])
+    const loaderOwnedUrl = createObjectUrl.mock.results[0]?.value as
+      | string
+      | undefined
+    expect(loaderOwnedUrl).toMatch(/^blob:/u)
+    expect(createObjectUrl).toHaveBeenCalledTimes(1)
+    expect(revokeObjectUrl).toHaveBeenCalledWith(loaderOwnedUrl)
+    expect(URL.createObjectURL).toBe(visibleCreateObjectUrl)
     disposeCollectedModelResources(imported.resources)
   })
 
@@ -370,7 +384,7 @@ describe('ModelImportService production adapters', () => {
         },
       ],
       code: 'MISSING_DEPENDENCY',
-      resourcePath: 'missing.bin',
+      resourcePath: 'missing/mesh.bin',
     },
     {
       label: 'ambiguous dependency',
@@ -396,6 +410,7 @@ describe('ModelImportService production adapters', () => {
     'reports $label as a structured import failure',
     async ({ sources, mainPath, code, resourcePath }) => {
       const harness = await createHarness(sources, mainPath)
+      const visibleCreateObjectUrl = URL.createObjectURL
 
       await expect(
         new ModelImportService().import(
@@ -412,6 +427,7 @@ describe('ModelImportService production adapters', () => {
         },
         resourcePath,
       })
+      expect(URL.createObjectURL).toBe(visibleCreateObjectUrl)
     },
   )
 
@@ -485,6 +501,81 @@ describe('ModelImportService production adapters', () => {
     }
   })
 
+  it('does not grant a concurrently declared foreign Blob URL the GLB loader capability', async () => {
+    const validHarness = await createHarness(
+      [{ url: triangleGlbUrl, virtualPath: 'triangle.glb' }],
+      'triangle.glb',
+    )
+    const foreignUrl = URL.createObjectURL(
+      new Blob([new Uint8Array(12)]),
+    )
+    const foreignGltf = new File(
+      [
+        JSON.stringify({
+          asset: { version: '2.0' },
+          buffers: [{ uri: foreignUrl, byteLength: 12 }],
+          bufferViews: [{ buffer: 0, byteLength: 12 }],
+          accessors: [
+            {
+              bufferView: 0,
+              componentType: 5126,
+              count: 1,
+              type: 'VEC3',
+            },
+          ],
+          meshes: [
+            { primitives: [{ attributes: { POSITION: 0 } }] },
+          ],
+          nodes: [{ mesh: 0 }],
+          scenes: [{ nodes: [0] }],
+          scene: 0,
+        }),
+      ],
+      'foreign.gltf',
+    )
+    Object.defineProperty(foreignGltf, 'webkitRelativePath', {
+      value: 'foreign/foreign.gltf',
+    })
+    const foreignBundle = createResourceBundle({
+      batchId: 'batch-foreign' as BatchId,
+      bundleId: 'bundle-foreign' as ResourceBundleId,
+      files: [foreignGltf],
+    })
+    const foreignMain = foreignBundle.listMainFiles()[0]!
+    const foreignAttempt = foreignBundle.createAttempt(foreignMain)
+    try {
+      const [validResult, foreignResult] = await Promise.allSettled([
+        new ModelImportService().import(
+          validHarness.item,
+          validHarness.attempt,
+          context([]),
+        ),
+        new ModelImportService().import(
+          queueItem(foreignMain),
+          foreignAttempt,
+          context([]),
+        ),
+      ])
+
+      expect(validResult.status).toBe('fulfilled')
+      if (validResult.status === 'fulfilled') {
+        expect(validResult.value.statistics.textureCount).toBe(1)
+        disposeCollectedModelResources(validResult.value.resources)
+      }
+      expect(foreignResult.status).toBe('rejected')
+      if (foreignResult.status === 'rejected') {
+        expect(foreignResult.reason).toMatchObject({
+          code: 'REMOTE_DEPENDENCY_BLOCKED',
+          resourcePath: foreignUrl,
+        })
+      }
+    } finally {
+      foreignAttempt.dispose()
+      foreignBundle.release()
+      URL.revokeObjectURL(foreignUrl)
+    }
+  })
+
   it('disposes collected resources exactly once when unified post-processing fails', async () => {
     const geometry = new THREE.BufferGeometry()
     const material = new THREE.MeshBasicMaterial()
@@ -527,5 +618,129 @@ describe('ModelImportService production adapters', () => {
     ).rejects.toMatchObject({ code: 'MODEL_PARSE_FAILED' })
     expect(disposeGeometry).toHaveBeenCalledTimes(1)
     expect(disposeMaterial).toHaveBeenCalledTimes(1)
+  })
+
+  it('waits for loader activity to settle before exposing an adapter failure', async () => {
+    let dependencySettled = false
+    const adapter: ModelImportAdapter = {
+      formats: ['glb'],
+      async parse({ manager }) {
+        manager.itemStart('blob:pending-dependency')
+        setTimeout(() => {
+          dependencySettled = true
+          manager.itemEnd('blob:pending-dependency')
+        }, 0)
+        throw new Error('adapter failed after starting a dependency')
+      },
+    }
+    const attempt: ResourceAttempt = {
+      readMainAsArrayBuffer: async () => new ArrayBuffer(0),
+      readMainAsText: async () => '',
+      resolve: (url) => url,
+      listResolutionWarnings: () => [],
+      dispose: () => undefined,
+    }
+    const mainFile: FileDescriptorDto = {
+      resourceFileId: 'resource-pending',
+      displayName: 'pending.glb',
+      virtualPath: 'pending.glb',
+      normalizedPath: 'pending.glb',
+      extension: 'glb',
+      byteLength: 0,
+    } as FileDescriptorDto
+
+    await expect(
+      new ModelImportService({ adapters: [adapter] }).import(
+        queueItem(mainFile),
+        attempt,
+        context([]),
+      ),
+    ).rejects.toMatchObject({ code: 'MODEL_PARSE_FAILED' })
+    expect(dependencySettled).toBe(true)
+  })
+
+  it('rejects a queue item whose declared format does not match its main-file extension', async () => {
+    const attempt: ResourceAttempt = {
+      readMainAsArrayBuffer: async () => new ArrayBuffer(0),
+      readMainAsText: async () => '',
+      resolve: (url) => url,
+      listResolutionWarnings: () => [],
+      dispose: () => undefined,
+    }
+    const mainFile: FileDescriptorDto = {
+      resourceFileId: 'resource-format-mismatch',
+      displayName: 'mismatch.obj',
+      virtualPath: 'mismatch.obj',
+      normalizedPath: 'mismatch.obj',
+      extension: 'obj',
+      byteLength: 0,
+    } as FileDescriptorDto
+    const item = queueItem(mainFile)
+    const mismatchedItem: LoadQueueItem = {
+      ...item,
+      format: 'glb',
+    }
+
+    await expect(
+      new ModelImportService().import(
+        mismatchedItem,
+        attempt,
+        context([]),
+      ),
+    ).rejects.toMatchObject({
+      code: 'UNSUPPORTED_FORMAT',
+      resourcePath: 'mismatch.obj',
+    })
+  })
+
+  it('creates a fresh LoadingManager and installs one URL modifier per import attempt', async () => {
+    const managers: THREE.LoadingManager[] = []
+    const modifierCallCounts: Array<() => number> = []
+    const adapter: ModelImportAdapter = {
+      formats: ['glb'],
+      parse: async () => ({
+        root: new THREE.Group(),
+        animations: [],
+        warnings: [],
+      }),
+    }
+    const service = new ModelImportService({
+      adapters: [adapter],
+      loadingManagerFactory: () => {
+        const manager = new THREE.LoadingManager()
+        managers.push(manager)
+        const setUrlModifier = vi.spyOn(manager, 'setURLModifier')
+        modifierCallCounts.push(
+          () => setUrlModifier.mock.calls.length,
+        )
+        return manager
+      },
+    })
+    const attempt: ResourceAttempt = {
+      readMainAsArrayBuffer: async () => new ArrayBuffer(0),
+      readMainAsText: async () => '',
+      resolve: (url) => url,
+      listResolutionWarnings: () => [],
+      dispose: () => undefined,
+    }
+    const mainFile: FileDescriptorDto = {
+      resourceFileId: 'resource-manager',
+      displayName: 'manager.glb',
+      virtualPath: 'manager.glb',
+      normalizedPath: 'manager.glb',
+      extension: 'glb',
+      byteLength: 0,
+    } as FileDescriptorDto
+    const item = queueItem(mainFile)
+
+    const first = await service.import(item, attempt, context([]))
+    const second = await service.import(item, attempt, context([]))
+
+    expect(managers).toHaveLength(2)
+    expect(managers[0]).not.toBe(managers[1])
+    expect(modifierCallCounts).toHaveLength(2)
+    expect(modifierCallCounts.map((count) => count())).toEqual([1, 1])
+    disposeCollectedModelResources(first.resources)
+    disposeCollectedModelResources(second.resources)
   })
 })
