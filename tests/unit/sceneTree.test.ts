@@ -15,7 +15,7 @@ import {
 import type {
   BatchId,
   ModelId,
-  ModelRecord,
+  ModelView,
 } from '@/types/editor'
 
 function asModelId(value: string): ModelId {
@@ -36,7 +36,7 @@ function createModel(
     contentRevision?: number
     exportedRevision?: number
   } = {},
-): ModelRecord {
+): ModelView {
   const sourceName = options.sourceName ?? `${modelId}.glb`
 
   return {
@@ -60,17 +60,12 @@ function createModel(
       animationCount: 0,
     },
     warnings: [],
-    resourceLease: {
-      release() {
-        // The projection never takes ownership of Engine resources.
-      },
-    },
     contentRevision: options.contentRevision ?? 0,
     exportedRevision: options.exportedRevision ?? 0,
   }
 }
 
-function createFlatModelWithNodeCount(nodeCount: number): ModelRecord {
+function createFlatModelWithNodeCount(nodeCount: number): ModelView {
   const root = new Group()
   root.name = `Model ${nodeCount}`
 
