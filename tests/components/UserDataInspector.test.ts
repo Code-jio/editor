@@ -383,6 +383,164 @@ describe('UserDataInspector', () => {
     ).toBe('{"name":"c"}')
   })
 
+  it('keeps the newest form value across reverse acknowledgements, repeated values, and cancel reset', async () => {
+    const wrapper = mountInspector({
+      draft: { name: 'a' },
+      baseline: { name: 'a' },
+      jsonText: '{"name":"a"}',
+    })
+
+    await rowByKey(wrapper, 'name')
+      .find('[data-testid="scalar-string"]')
+      .setValue('b')
+    const first = latestDraft(wrapper)
+    await rowByKey(wrapper, 'name')
+      .find('[data-testid="scalar-string"]')
+      .setValue('c')
+    const second = latestDraft(wrapper)
+
+    await wrapper.setProps({ draft: second })
+    await wrapper.setProps({ draft: first })
+    expect(
+      (rowByKey(wrapper, 'name').find(
+        '[data-testid="scalar-string"]',
+      ).element as HTMLInputElement).value,
+    ).toBe('c')
+
+    await rowByKey(wrapper, 'name')
+      .find('[data-testid="scalar-string"]')
+      .setValue('b')
+    const repeated = latestDraft(wrapper)
+    await rowByKey(wrapper, 'name')
+      .find('[data-testid="scalar-string"]')
+      .setValue('c')
+    const staleIntermediate = latestDraft(wrapper)
+    await rowByKey(wrapper, 'name')
+      .find('[data-testid="scalar-string"]')
+      .setValue('b')
+
+    await wrapper.setProps({ draft: staleIntermediate })
+    expect(
+      (rowByKey(wrapper, 'name').find(
+        '[data-testid="scalar-string"]',
+      ).element as HTMLInputElement).value,
+    ).toBe('b')
+    await wrapper.setProps({ draft: repeated })
+    expect(
+      (rowByKey(wrapper, 'name').find(
+        '[data-testid="scalar-string"]',
+      ).element as HTMLInputElement).value,
+    ).toBe('b')
+
+    await rowByKey(wrapper, 'name')
+      .find('[data-testid="scalar-string"]')
+      .setValue('pending')
+    await wrapper.find('[data-testid="cancel"]').trigger('click')
+    expect(
+      (rowByKey(wrapper, 'name').find(
+        '[data-testid="scalar-string"]',
+      ).element as HTMLInputElement).value,
+    ).toBe('b')
+
+    await wrapper.setProps({
+      draft: { name: 'external' },
+      baseline: { name: 'external' },
+    })
+    expect(
+      (rowByKey(wrapper, 'name').find(
+        '[data-testid="scalar-string"]',
+      ).element as HTMLInputElement).value,
+    ).toBe('external')
+  })
+
+  it('keeps the newest JSON text across reverse acknowledgements, repeated values, and cancel reset', async () => {
+    const wrapper = mountInspector({
+      mode: 'json',
+      draft: { name: 'a' },
+      baseline: { name: 'a' },
+      jsonText: '{"name":"a"}',
+    })
+    const editorValue = (): string =>
+      (
+        wrapper.find('[data-testid="json-editor"]')
+          .element as HTMLTextAreaElement
+      ).value
+
+    await wrapper
+      .find('[data-testid="json-editor"]')
+      .setValue('{"name":"b"}')
+    const first = wrapper.emitted('update:json-text')?.at(-1)?.[0] as string
+    await wrapper
+      .find('[data-testid="json-editor"]')
+      .setValue('{"name":"c"}')
+    const second = wrapper.emitted('update:json-text')?.at(-1)?.[0] as string
+
+    await wrapper.setProps({ jsonText: second })
+    await wrapper.setProps({ jsonText: first })
+    expect(editorValue()).toBe('{"name":"c"}')
+
+    await wrapper
+      .find('[data-testid="json-editor"]')
+      .setValue('{"name":"b"}')
+    const repeated = wrapper.emitted('update:json-text')?.at(-1)?.[0] as string
+    await wrapper
+      .find('[data-testid="json-editor"]')
+      .setValue('{"name":"c"}')
+    const staleIntermediate = wrapper
+      .emitted('update:json-text')
+      ?.at(-1)?.[0] as string
+    await wrapper
+      .find('[data-testid="json-editor"]')
+      .setValue('{"name":"b"}')
+
+    await wrapper.setProps({ jsonText: staleIntermediate })
+    expect(editorValue()).toBe('{"name":"b"}')
+    await wrapper.setProps({ jsonText: repeated })
+    expect(editorValue()).toBe('{"name":"b"}')
+
+    await wrapper
+      .find('[data-testid="json-editor"]')
+      .setValue('{"name":"pending"}')
+    await wrapper.find('[data-testid="cancel"]').trigger('click')
+    expect(editorValue()).toBe('{"name":"b"}')
+
+    await wrapper.setProps({ jsonText: '{"name":"external"}' })
+    expect(editorValue()).toBe('{"name":"external"}')
+  })
+
+  it('isolates form draft and JSON text payloads from synchronous parent mutation', async () => {
+    const wrapper = mount(UserDataInspector, {
+      props: {
+        selection,
+        isVirtualRoot: false,
+        draft: { name: 'a' },
+        baseline: { name: 'a' },
+        jsonText: '{"name":"a"}',
+        mode: 'form',
+        dirty: false,
+        validationIssues: [],
+        applying: false,
+        'onUpdate:draft': (value: Record<string, unknown>) => {
+          value.listenerInjected = true
+        },
+      },
+    })
+
+    await rowByKey(wrapper, 'name')
+      .find('[data-testid="scalar-string"]')
+      .setValue('b')
+
+    expect(wrapper.emitted('update:json-text')?.at(-1)?.[0]).toBe(
+      '{\n  "name": "b"\n}',
+    )
+    await wrapper.setProps({
+      draft: { name: 'b' },
+      baseline: { name: 'b' },
+      dirty: false,
+    })
+    expect(wrapper.text()).toContain('No unapplied changes.')
+  })
+
   it('exposes labeled tabs, fields, errors, and a non-spellchecked JSON editor', async () => {
     const wrapper = mountInspector({
       mode: 'json',
@@ -522,7 +680,7 @@ describe('UserDataInspector', () => {
     expect(wrapper.text()).not.toContain('Invalid JSON value')
   })
 
-  it('implements roving keyboard focus and a named Inspector landmark', async () => {
+  it('moves roving-tab focus only after the parent confirms the requested mode', async () => {
     const wrapper = mountInspector()
     const inspector = wrapper.find('[data-testid="user-data-inspector"]')
     const title = wrapper.find('h2')
@@ -533,18 +691,30 @@ describe('UserDataInspector', () => {
     ;(formTab.element as HTMLButtonElement).focus()
     await formTab.trigger('keydown', { key: 'ArrowRight' })
     expect(wrapper.emitted('request-mode')?.at(-1)).toEqual(['json'])
+    expect(document.activeElement).toBe(formTab.element)
+
+    await wrapper.setProps({ mode: 'json' })
     expect(document.activeElement).toBe(jsonTab.element)
 
     await jsonTab.trigger('keydown', { key: 'Home' })
     expect(wrapper.emitted('request-mode')?.at(-1)).toEqual(['form'])
+    expect(document.activeElement).toBe(jsonTab.element)
+
+    await wrapper.setProps({ mode: 'form' })
     expect(document.activeElement).toBe(formTab.element)
 
     await formTab.trigger('keydown', { key: 'End' })
     expect(wrapper.emitted('request-mode')?.at(-1)).toEqual(['json'])
+    expect(document.activeElement).toBe(formTab.element)
+
+    await wrapper.setProps({ mode: 'json' })
     expect(document.activeElement).toBe(jsonTab.element)
 
     await jsonTab.trigger('keydown', { key: 'ArrowLeft' })
     expect(wrapper.emitted('request-mode')?.at(-1)).toEqual(['form'])
+    expect(document.activeElement).toBe(jsonTab.element)
+
+    await wrapper.setProps({ mode: 'form' })
     expect(document.activeElement).toBe(formTab.element)
   })
 
