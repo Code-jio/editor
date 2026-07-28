@@ -114,6 +114,9 @@ describe('file paths', () => {
     expect(normalizeVirtualPath('drop/bad%2/path%20name.png')).toBe(
       'drop/bad%2/path name.png',
     )
+    expect(normalizeVirtualPath('drop/textures%5Cmap.png')).toBe(
+      'drop/textures/map.png',
+    )
   })
 
   it('resolves dot segments without escaping the virtual root', () => {
@@ -191,6 +194,27 @@ describe('ResourceBundle dependency resolution', () => {
     expect(attempt.resolve('./textures/map.png')).toBe('blob:attempt/1')
     expect(createObjectURL).toHaveBeenCalledWith(files[1])
     expect(attempt.listResolutionWarnings()).toEqual([])
+  })
+
+  it('treats an encoded backslash as a path separator before exact matching', () => {
+    const files = [
+      createFile('model.gltf', {
+        virtualPath: 'drop/models/model.gltf',
+      }),
+      createFile('map.png', {
+        contents: 'near',
+        virtualPath: 'drop/models/textures/map.png',
+      }),
+      createFile('map.png', {
+        contents: 'far',
+        virtualPath: 'drop/shared/map.png',
+      }),
+    ]
+    const { bundle, createObjectURL } = createHarness(files)
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+
+    expect(attempt.resolve('textures%5Cmap.png')).toBe('blob:attempt/1')
+    expect(createObjectURL).toHaveBeenCalledWith(files[1])
   })
 
   it('allows a unique case-insensitive relative match with a warning', () => {
@@ -334,6 +358,45 @@ describe('ResourceBundle dependency resolution', () => {
     })
   })
 
+  it.each([
+    'http:example.test/map.png',
+    'HTTPS:example.test/map.png',
+    'http%3A%2F%2Fexample.test%2Fmap.png',
+    '%2F%2Fexample.test%2Fmap.png',
+    String.raw`\\example.test\map.png`,
+  ])(
+    'blocks normalized remote dependency %s before basename fallback',
+    (requestUrl) => {
+      const { bundle, createObjectURL } = createHarness([
+        createFile('model.gltf'),
+        createFile('map.png'),
+      ])
+      const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+      const error = captureResolutionError(() => attempt.resolve(requestUrl))
+
+      expect(error).toMatchObject({
+        code: 'REMOTE_DEPENDENCY_BLOCKED',
+        severity: 'blocking',
+        resourcePath: requestUrl,
+      })
+      expect(createObjectURL).not.toHaveBeenCalled()
+    },
+  )
+
+  it('does not misclassify a legitimate relative path containing http text', () => {
+    const files = [
+      createFile('model.gltf'),
+      createFile('map.png', {
+        virtualPath: 'http-assets/map.png',
+      }),
+    ]
+    const { bundle, createObjectURL } = createHarness(files)
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+
+    expect(attempt.resolve('http-assets/map.png')).toBe('blob:attempt/1')
+    expect(createObjectURL).toHaveBeenCalledWith(files[1])
+  })
+
   it('passes a data URI through without creating a Blob URL', () => {
     const { bundle, createObjectURL } = createHarness([
       createFile('model.gltf'),
@@ -342,8 +405,28 @@ describe('ResourceBundle dependency resolution', () => {
     const dataUri = 'data:application/octet-stream;base64,AA=='
 
     expect(attempt.resolve(dataUri)).toBe(dataUri)
+    expect(attempt.resolve('data:,')).toBe('data:,')
     expect(createObjectURL).not.toHaveBeenCalled()
   })
+
+  it.each(['data:not-a-data-uri', 'data:text/plain;base64'])(
+    'blocks an invalid data URI %s before local fallback',
+    (requestUrl) => {
+      const { bundle, createObjectURL } = createHarness([
+        createFile('model.gltf'),
+        createFile(requestUrl),
+      ])
+      const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+      const error = captureResolutionError(() => attempt.resolve(requestUrl))
+
+      expect(error).toMatchObject({
+        code: 'REMOTE_DEPENDENCY_BLOCKED',
+        severity: 'blocking',
+        resourcePath: requestUrl,
+      })
+      expect(createObjectURL).not.toHaveBeenCalled()
+    },
+  )
 
   it('accepts only blob URLs created by the current attempt', () => {
     const files = [
