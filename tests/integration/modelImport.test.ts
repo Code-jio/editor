@@ -895,6 +895,146 @@ describe('ModelImportService production adapters', () => {
     expect(dependencySettled).toBe(true)
   })
 
+  it('captures deeply deferred loader activity and its late dependency failure', async () => {
+    let dependencySettled = false
+    const adapter: ModelImportAdapter = {
+      formats: ['glb'],
+      async parse({ manager }) {
+        queueMicrotask(() => {
+          queueMicrotask(() => {
+            queueMicrotask(() => {
+              manager.itemStart('blob:deeply-deferred-dependency')
+              setTimeout(() => {
+                dependencySettled = true
+                manager.itemError('blob:deeply-deferred-dependency')
+                manager.itemEnd('blob:deeply-deferred-dependency')
+              }, 0)
+            })
+          })
+        })
+        return {
+          root: new THREE.Group(),
+          animations: [],
+          warnings: [],
+        }
+      },
+    }
+    const scheduler = {
+      now: () => performance.now(),
+      schedule(callback: () => void, delayMs: number) {
+        const handle = setTimeout(callback, delayMs)
+        return () => clearTimeout(handle)
+      },
+    }
+    const serviceOptions = {
+      adapters: [adapter],
+      loadingActivity: {
+        scheduler,
+        quietTurns: 2,
+        timeoutMs: 100,
+      },
+    }
+    const attempt: ResourceAttempt = {
+      readMainAsArrayBuffer: async () => new ArrayBuffer(0),
+      readMainAsText: async () => '',
+      resolve: (url) => url,
+      listResolutionWarnings: () => [],
+      dispose: () => undefined,
+    }
+    const mainFile: FileDescriptorDto = {
+      resourceFileId: 'resource-deeply-deferred',
+      displayName: 'deeply-deferred.glb',
+      virtualPath: 'deeply-deferred.glb',
+      normalizedPath: 'deeply-deferred.glb',
+      extension: 'glb',
+      byteLength: 0,
+    } as FileDescriptorDto
+
+    const result = await new ModelImportService(serviceOptions).import(
+      queueItem(mainFile),
+      attempt,
+      context([]),
+    ).then(
+      (imported) => {
+        disposeCollectedModelResources(imported.resources)
+        return imported
+      },
+      (error: unknown) => error,
+    )
+
+    expect(result).toMatchObject({
+      code: 'MODEL_PARSE_FAILED',
+      technicalMessage: expect.stringContaining(
+        'blob:deeply-deferred-dependency',
+      ),
+    })
+    expect(dependencySettled).toBe(true)
+  })
+
+  it('times out loader activity through an injected scheduler without hanging the import', async () => {
+    const adapter: ModelImportAdapter = {
+      formats: ['glb'],
+      async parse({ manager }) {
+        manager.itemStart('blob:never-settles')
+        return {
+          root: new THREE.Group(),
+          animations: [],
+          warnings: [],
+        }
+      },
+    }
+    const scheduler = {
+      now: () => performance.now(),
+      schedule(callback: () => void, delayMs: number) {
+        const handle = setTimeout(callback, delayMs)
+        return () => clearTimeout(handle)
+      },
+    }
+    const serviceOptions = {
+      adapters: [adapter],
+      loadingActivity: {
+        scheduler,
+        quietTurns: 2,
+        timeoutMs: 5,
+      },
+    }
+    const attempt: ResourceAttempt = {
+      readMainAsArrayBuffer: async () => new ArrayBuffer(0),
+      readMainAsText: async () => '',
+      resolve: (url) => url,
+      listResolutionWarnings: () => [],
+      dispose: () => undefined,
+    }
+    const mainFile: FileDescriptorDto = {
+      resourceFileId: 'resource-never-settles',
+      displayName: 'never-settles.glb',
+      virtualPath: 'never-settles.glb',
+      normalizedPath: 'never-settles.glb',
+      extension: 'glb',
+      byteLength: 0,
+    } as FileDescriptorDto
+
+    const result = await Promise.race([
+      new ModelImportService(serviceOptions)
+        .import(queueItem(mainFile), attempt, context([]))
+        .then(
+          (imported) => {
+            disposeCollectedModelResources(imported.resources)
+            return 'unexpected-success'
+          },
+          (error: unknown) => error,
+        ),
+      new Promise<string>((resolve) => {
+        setTimeout(() => resolve('external-timeout'), 50)
+      }),
+    ])
+
+    expect(result).toMatchObject({
+      code: 'MODEL_PARSE_FAILED',
+      technicalMessage: expect.stringContaining('timed out'),
+    })
+  })
+
   it('rejects a queue item whose declared format does not match its main-file extension', async () => {
     const attempt: ResourceAttempt = {
       readMainAsArrayBuffer: async () => new ArrayBuffer(0),
@@ -978,5 +1118,119 @@ describe('ModelImportService production adapters', () => {
     expect(modifierCallCounts.map((count) => count())).toEqual([1, 1])
     disposeCollectedModelResources(first.resources)
     disposeCollectedModelResources(second.resources)
+  })
+
+  it('restores every global Blob URL hook and releases the capture mutex when one restoration throws', async () => {
+    const failingGltf = new File(
+      [
+        JSON.stringify({
+          asset: { version: '2.0' },
+          buffers: [{ uri: 'missing.bin', byteLength: 12 }],
+          bufferViews: [{ buffer: 0, byteLength: 12 }],
+        }),
+      ],
+      'restore-failure.gltf',
+    )
+    Object.defineProperty(failingGltf, 'webkitRelativePath', {
+      configurable: true,
+      value: 'restore-failure.gltf',
+    })
+    const validGltf = new File(
+      [
+        JSON.stringify({
+          asset: { version: '2.0' },
+          scene: 0,
+          scenes: [{}],
+        }),
+      ],
+      'restore-recovery.gltf',
+    )
+    Object.defineProperty(validGltf, 'webkitRelativePath', {
+      configurable: true,
+      value: 'restore-recovery.gltf',
+    })
+    const firstHarness = createHarnessFromFiles(
+      [failingGltf],
+      'restore-failure.gltf',
+    )
+    const secondHarness = createHarnessFromFiles(
+      [validGltf],
+      'restore-recovery.gltf',
+    )
+    const createDescriptor = Object.getOwnPropertyDescriptor(
+      URL,
+      'createObjectURL',
+    )!
+    const revokeDescriptor = Object.getOwnPropertyDescriptor(
+      URL,
+      'revokeObjectURL',
+    )!
+    const originalCreateObjectUrl = URL.createObjectURL
+    let visibleRevokeObjectUrl = URL.revokeObjectURL
+    let revokeAssignments = 0
+
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      configurable: true,
+      get: () => visibleRevokeObjectUrl,
+      set(value: typeof URL.revokeObjectURL) {
+        revokeAssignments += 1
+        if (revokeAssignments === 2) {
+          throw new Error('restore setter failed')
+        }
+        visibleRevokeObjectUrl = value
+      },
+    })
+
+    try {
+      const firstResult = await new ModelImportService()
+        .import(
+          firstHarness.item,
+          firstHarness.attempt,
+          context(firstHarness.phases),
+        )
+        .then(
+          () => 'unexpected-success',
+          (error: unknown) => error,
+        )
+
+      expect(firstResult).toMatchObject({
+        code: 'MISSING_DEPENDENCY',
+        resourcePath: 'missing.bin',
+      })
+      const cleanupFailure = (firstResult as { cause: unknown }).cause
+      expect(cleanupFailure).toBeInstanceOf(AggregateError)
+      expect((cleanupFailure as AggregateError).errors).toEqual([
+        expect.objectContaining({
+          code: 'MISSING_DEPENDENCY',
+          resourcePath: 'missing.bin',
+        }),
+        expect.objectContaining({ message: 'restore setter failed' }),
+      ])
+      expect(URL.createObjectURL).toBe(originalCreateObjectUrl)
+
+      const secondResult = await Promise.race([
+        new ModelImportService()
+          .import(
+            secondHarness.item,
+            secondHarness.attempt,
+            context(secondHarness.phases),
+          )
+          .then(
+            (imported) => {
+              disposeCollectedModelResources(imported.resources)
+              return 'succeeded'
+            },
+            () => 'rejected',
+          ),
+        new Promise<string>((resolve) => {
+          setTimeout(() => resolve('timeout'), 100)
+        }),
+      ])
+
+      expect(secondResult).toBe('succeeded')
+    } finally {
+      Object.defineProperty(URL, 'createObjectURL', createDescriptor)
+      Object.defineProperty(URL, 'revokeObjectURL', revokeDescriptor)
+    }
   })
 })
