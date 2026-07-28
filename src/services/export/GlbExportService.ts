@@ -192,6 +192,14 @@ function exportedFileName(models: readonly ModelView[], scope: ExportScope): str
   return `${baseName}-edited.glb`
 }
 
+function animationsForExport(
+  models: readonly ModelView[],
+): NonNullable<GLTFExporterOptions['animations']> {
+  return models.length === 1
+    ? [...models[0]!.animations]
+    : models.map((model) => [...model.animations])
+}
+
 export class GlbExportService implements GlbExportServiceContract {
   private readonly source: ExportModelSource
   private readonly exporterFactory: () => GlbExporterPort
@@ -244,7 +252,7 @@ export class GlbExportService implements GlbExportServiceContract {
     } catch (error: unknown) {
       throw new ExportGenerationError(error)
     }
-    const animations = models.flatMap((model) => [...model.animations])
+    const animations = animationsForExport(models)
     const exporter = this.exporterFactory()
     let result: ArrayBuffer | { [key: string]: unknown }
     try {

@@ -278,9 +278,13 @@ describe('GLB userData export round-trip', () => {
   it('does not invoke the exporter for an empty all scope', async () => {
     const parseAsync = vi.fn(
       async (
-        _input: THREE.Object3D | THREE.Object3D[],
-        _options?: GLTFExporterOptions,
-      ) => new ArrayBuffer(8),
+        input: THREE.Object3D | THREE.Object3D[],
+        options?: GLTFExporterOptions,
+      ) => {
+        void input
+        void options
+        return new ArrayBuffer(8)
+      },
     )
     const service = new GlbExportService(source([]), {
       exporterFactory: () => ({ parseAsync }),
@@ -310,9 +314,13 @@ describe('GLB userData export round-trip', () => {
     const model = modelView(id, root, { animations })
     const parseAsync = vi.fn(
       async (
-        _input: THREE.Object3D | THREE.Object3D[],
-        _options?: GLTFExporterOptions,
-      ) => new ArrayBuffer(8),
+        input: THREE.Object3D | THREE.Object3D[],
+        options?: GLTFExporterOptions,
+      ) => {
+        void input
+        void options
+        return new ArrayBuffer(8)
+      },
     )
     const service = new GlbExportService(source([model]), {
       exporterFactory: () => ({ parseAsync }),
@@ -349,9 +357,13 @@ describe('GLB userData export round-trip', () => {
     })
     const parseAsync = vi.fn(
       async (
-        _input: THREE.Object3D | THREE.Object3D[],
-        _options?: GLTFExporterOptions,
-      ) => new ArrayBuffer(8),
+        input: THREE.Object3D | THREE.Object3D[],
+        options?: GLTFExporterOptions,
+      ) => {
+        void input
+        void options
+        return new ArrayBuffer(8)
+      },
     )
     const service = new GlbExportService(source([first, second]), {
       exporterFactory: () => ({ parseAsync }),
