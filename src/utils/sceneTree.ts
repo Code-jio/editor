@@ -1,6 +1,6 @@
 import { VIRTUAL_TREE_NODE_COUNT } from '@/config/performance'
 import type {
-  ModelRecord,
+  ModelView,
   ObjectUuid,
   SceneTreeNodeDto,
 } from '@/types/editor'
@@ -23,13 +23,13 @@ export interface SceneTreeSearchResult {
 }
 
 interface ProjectionFrame {
-  object: ModelRecord['root']
+  object: ModelView['root']
   parent: SceneTreeNodeDto
   parentKey: string
-  model: Readonly<ModelRecord>
+  model: Readonly<ModelView>
   isModelRoot: boolean
   labelOverride?: string
-  visited: Set<ModelRecord['root']>
+  visited: Set<ModelView['root']>
 }
 
 interface SearchFrame {
@@ -41,23 +41,23 @@ function normalizeSearchText(value: string): string {
   return value.toLowerCase()
 }
 
-function getObjectType(object: ModelRecord['root']): string {
+function getObjectType(object: ModelView['root']): string {
   const type = object.type.trim()
   return type.length > 0 ? type : 'Object3D'
 }
 
-function getBaseLabel(object: ModelRecord['root']): string {
+function getBaseLabel(object: ModelView['root']): string {
   const name = object.name.trim()
   return name.length > 0 ? name : `<未命名 ${getObjectType(object)}>`
 }
 
-function getRootIdentity(model: Readonly<ModelRecord>): string {
+function getRootIdentity(model: Readonly<ModelView>): string {
   return normalizeSearchText(getBaseLabel(model.root))
 }
 
 function getRootLabels(
-  models: readonly Readonly<ModelRecord>[],
-): Map<ModelRecord['root'], string> {
+  models: readonly Readonly<ModelView>[],
+): Map<ModelView['root'], string> {
   const duplicateCounts = new Map<string, number>()
 
   for (const model of models) {
@@ -65,7 +65,7 @@ function getRootLabels(
     duplicateCounts.set(identity, (duplicateCounts.get(identity) ?? 0) + 1)
   }
 
-  const labels = new Map<ModelRecord['root'], string>()
+  const labels = new Map<ModelView['root'], string>()
 
   for (const model of models) {
     const baseLabel = getBaseLabel(model.root)
@@ -135,7 +135,7 @@ function createVirtualRoot(): SceneTreeNodeDto {
 }
 
 export function projectSceneTree(
-  models: readonly Readonly<ModelRecord>[],
+  models: readonly Readonly<ModelView>[],
 ): SceneTreeProjection {
   const virtualRoot = createVirtualRoot()
   const rootLabels = getRootLabels(models)
