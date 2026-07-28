@@ -249,13 +249,29 @@ export class EditorEngine {
 
     const instanceOrdinal = this.nextInstanceOrdinal
     const modelId = modelIdForOrdinal(instanceOrdinal)
+    const source = model.source
+    const root = model.root
+    const statistics = model.statistics
+    const resources = model.resources
     const animations = [...model.animations]
     const preparedIndexes = this.prepareModelObjectIndexes(
-      model.root,
+      root,
       modelId,
     )
     const warnings = [...model.warnings, ...preparedIndexes.warnings]
+    const recordSnapshot = {
+      modelId,
+      instanceOrdinal,
+      source,
+      root,
+      animations,
+      statistics,
+      warnings,
+      contentRevision: 0,
+      exportedRevision: 0,
+    } satisfies Omit<ModelRecord, 'resourceLease'>
     const appliedUuids: PreparedObjectIndex[] = []
+    let resourceLease: ModelRecord['resourceLease']
 
     try {
       for (const entry of preparedIndexes.entries) {
@@ -266,32 +282,20 @@ export class EditorEngine {
         appliedUuids.push(entry)
       }
 
-      this.modelLayer.add(model.root)
+      this.modelLayer.add(root)
       for (const entry of preparedIndexes.entries) {
         this.objects.set(entry.uuid, entry.object)
         this.objectModels.set(entry.uuid, modelId)
       }
 
-      const lease = this.resources.acquire(model.resources)
-      this.models.set(modelId, {
-        modelId,
-        instanceOrdinal,
-        source: model.source,
-        root: model.root,
-        animations,
-        statistics: model.statistics,
-        warnings,
-        resourceLease: lease,
-        contentRevision: 0,
-        exportedRevision: 0,
-      })
+      resourceLease = this.resources.acquire(resources)
     } catch (error: unknown) {
       try {
         runCleanupActions([
           () => this.rollbackObjectIndexes(preparedIndexes.entries, modelId),
           () => {
-            if (model.root.parent === this.modelLayer) {
-              this.modelLayer.remove(model.root)
+            if (root.parent === this.modelLayer) {
+              this.modelLayer.remove(root)
             }
           },
           () => {
@@ -306,6 +310,10 @@ export class EditorEngine {
       throw error
     }
 
+    this.models.set(modelId, {
+      ...recordSnapshot,
+      resourceLease,
+    })
     this.nextInstanceOrdinal += 1
     this.events.emit({ type: 'model-added', modelId })
     this.requestRender()
