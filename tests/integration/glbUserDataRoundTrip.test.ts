@@ -67,6 +67,28 @@ function source(models: readonly ModelView[]): ExportModelSource {
   }
 }
 
+function createSkinnedMesh(name: string): THREE.SkinnedMesh {
+  const geometry = new THREE.BufferGeometry()
+  geometry.setAttribute(
+    'position',
+    new THREE.Float32BufferAttribute([0, 0, 0], 3),
+  )
+  geometry.setAttribute(
+    'skinIndex',
+    new THREE.Uint16BufferAttribute([0, 0, 0, 0], 4),
+  )
+  geometry.setAttribute(
+    'skinWeight',
+    new THREE.Float32BufferAttribute([1, 0, 0, 0], 4),
+  )
+  const mesh = new THREE.SkinnedMesh(
+    geometry,
+    new THREE.MeshStandardMaterial(),
+  )
+  mesh.name = name
+  return mesh
+}
+
 function parseGlbJson(buffer: ArrayBuffer): {
   nodes?: Array<{
     name?: string
@@ -605,6 +627,158 @@ describe('GLB userData export round-trip', () => {
     expect(clone.userData).toEqual(root.userData)
     expect(clone.userData).not.toBe(root.userData)
   })
+
+  it('iteratively exports a 10k-deep skinned hierarchy without mutating its live skeleton', async () => {
+    const id = modelId('model-deep-skinned')
+    const root = new THREE.Group()
+    root.name = 'DeepSkinnedRoot'
+    let parent = root
+    for (let index = 0; index < 10_000; index += 1) {
+      const child = new THREE.Group()
+      parent.children.push(child)
+      child.parent = parent
+      parent = child
+    }
+
+    const bone = new THREE.Bone()
+    bone.name = 'DeepLeafBone'
+    const mesh = createSkinnedMesh('DeepLeafMesh')
+    parent.add(bone, mesh)
+    const sourceSkeleton = new THREE.Skeleton([bone])
+    const sourceBindMatrix = new THREE.Matrix4().makeTranslation(3, 4, 5)
+    mesh.bind(sourceSkeleton, sourceBindMatrix)
+    const sourceBoneUuid = bone.uuid
+    const sourceMeshUuid = mesh.uuid
+    let exportedRoot: THREE.Object3D | undefined
+    const service = new GlbExportService(
+      source([modelView(id, root)]),
+      {
+        exporterFactory: () => ({
+          parseAsync: async (input) => {
+            exportedRoot = (Array.isArray(input) ? input : [input])[0]
+            return new ArrayBuffer(8)
+          },
+        }),
+      },
+    )
+
+    await expect(
+      service.export({
+        scope: { kind: 'model', modelId: id },
+        token,
+      }),
+    ).resolves.toEqual(
+      expect.objectContaining({
+        mimeType: 'model/gltf-binary',
+      }),
+    )
+
+    expect(exportedRoot).toBeDefined()
+    let exportedLeaf = exportedRoot
+    for (let depth = 0; depth < 10_000; depth += 1) {
+      exportedLeaf = exportedLeaf?.children[0]
+    }
+    const exportedBone = exportedLeaf?.getObjectByName('DeepLeafBone')
+    const exportedMesh = exportedLeaf?.getObjectByName(
+      'DeepLeafMesh',
+    ) as THREE.SkinnedMesh | undefined
+
+    expect(exportedBone?.isBone).toBe(true)
+    expect(exportedBone?.uuid).toBe(sourceBoneUuid)
+    expect(exportedMesh?.uuid).toBe(sourceMeshUuid)
+    expect(exportedMesh?.skeleton).not.toBe(sourceSkeleton)
+    expect(exportedMesh?.skeleton.bones).toEqual([exportedBone])
+    expect(exportedMesh?.bindMatrix.equals(sourceBindMatrix)).toBe(true)
+    expect(mesh.skeleton).toBe(sourceSkeleton)
+    expect(sourceSkeleton.bones).toEqual([bone])
+    expect(bone.uuid).toBe(sourceBoneUuid)
+    expect(mesh.uuid).toBe(sourceMeshUuid)
+    expect(root.parent).toBeNull()
+  })
+
+  it('preserves shared skeleton relationships across multiple isolated skinned clones', () => {
+    const root = new THREE.Group()
+    const bone = new THREE.Bone()
+    bone.name = 'SharedBone'
+    const firstMesh = createSkinnedMesh('FirstSkin')
+    const secondMesh = createSkinnedMesh('SecondSkin')
+    root.add(bone, firstMesh, secondMesh)
+    const sharedSkeleton = new THREE.Skeleton([bone])
+    const firstBindMatrix = new THREE.Matrix4().makeTranslation(1, 0, 0)
+    const secondBindMatrix = new THREE.Matrix4().makeTranslation(0, 2, 0)
+    firstMesh.bind(sharedSkeleton, firstBindMatrix)
+    secondMesh.bind(sharedSkeleton, secondBindMatrix)
+
+    const clone = cloneModelRootForExport(root)
+    const clonedBone = clone.getObjectByName('SharedBone') as
+      | THREE.Bone
+      | undefined
+    const clonedFirst = clone.getObjectByName(
+      'FirstSkin',
+    ) as THREE.SkinnedMesh
+    const clonedSecond = clone.getObjectByName(
+      'SecondSkin',
+    ) as THREE.SkinnedMesh
+
+    expect(clonedBone?.isBone).toBe(true)
+    expect(clonedFirst.skeleton).toBe(clonedSecond.skeleton)
+    expect(clonedFirst.skeleton).not.toBe(sharedSkeleton)
+    expect(clonedFirst.skeleton.bones).toEqual([clonedBone])
+    expect(clonedFirst.bindMatrix.equals(firstBindMatrix)).toBe(true)
+    expect(clonedSecond.bindMatrix.equals(secondBindMatrix)).toBe(true)
+    expect(clonedFirst.geometry).toBe(firstMesh.geometry)
+    expect(clonedSecond.material).toBe(secondMesh.material)
+    expect(firstMesh.skeleton).toBe(sharedSkeleton)
+    expect(secondMesh.skeleton).toBe(sharedSkeleton)
+    expect(sharedSkeleton.bones).toEqual([bone])
+  })
+
+  it.each([
+    ['missing', false],
+    ['non-Bone', true],
+  ] as const)(
+    'classifies a %s cloned skeleton mapping as an export-generation failure',
+    async (_label, replaceBoneClone) => {
+      const id = modelId(`model-invalid-${String(replaceBoneClone)}`)
+      const root = new THREE.Group()
+      const bone = new THREE.Bone()
+      bone.name = 'MappedBone'
+      const mesh = createSkinnedMesh('InvalidSkin')
+      root.add(mesh)
+      if (replaceBoneClone) {
+        root.add(bone)
+        bone.clone = (() => new THREE.Group()) as typeof bone.clone
+      }
+      mesh.bind(
+        new THREE.Skeleton([bone]),
+        new THREE.Matrix4(),
+      )
+      const service = new GlbExportService(
+        source([modelView(id, root)]),
+        {
+          exporterFactory: () => ({
+            parseAsync: async () => new ArrayBuffer(8),
+          }),
+        },
+      )
+
+      await expect(
+        service.export({
+          scope: { kind: 'model', modelId: id },
+          token,
+        }),
+      ).rejects.toEqual(
+        expect.objectContaining({
+          name: 'ExportGenerationError',
+          code: 'EXPORT_GENERATION_FAILED',
+          cause: expect.objectContaining({
+            name: 'Error',
+            message: expect.stringMatching(/bone|skeleton/iu),
+          }),
+        }),
+      )
+    },
+  )
 
   it('preserves source UUIDs in an isolated clone without duplicate or cyclic mappings', () => {
     const root = new THREE.Group()
