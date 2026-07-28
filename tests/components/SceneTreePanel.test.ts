@@ -345,6 +345,94 @@ describe('SceneTreePanel', () => {
     expect(controller.getCurrentKey()).toBeUndefined()
   })
 
+  it('remounts TreeV2 to clear a rejected click from a null authoritative selection', async () => {
+    const wrapper = mount(SceneTreePanel, {
+      props: {
+        nodes: flatScene(3_000),
+        selectedKey: null,
+        expandedKeys: ['scene-root'],
+        searchQuery: 'object-1',
+      },
+    })
+    await flushPromises()
+
+    const originalTree = wrapper.getComponent(ElTreeV2)
+    const originalInstanceUid = originalTree.vm.$.uid
+
+    await wrapper.get('[data-tree-key="object-1"]').trigger('click')
+    await flushPromises()
+
+    const restoredTree = wrapper.getComponent(ElTreeV2)
+    const controller = (
+      restoredTree.vm as unknown as {
+        $: {
+          exposed: {
+            getCurrentKey: () => string | undefined
+            getNode: (
+              key: string,
+            ) => { expanded: boolean } | undefined
+          }
+        }
+      }
+    ).$.exposed
+
+    expect(wrapper.emitted('request-select')).toEqual([['object-1']])
+    expect(restoredTree.vm.$.uid).not.toBe(originalInstanceUid)
+    expect(controller.getCurrentKey()).toBeUndefined()
+    expect(controller.getNode('scene-root')?.expanded).toBe(true)
+    expect(
+      wrapper
+        .get('[data-tree-key="object-1"]')
+        .attributes('data-search-match'),
+    ).toBe('true')
+    expect(
+      wrapper
+        .get('[data-tree-key="object-1"]')
+        .element.closest('.el-tree-node')
+        ?.classList.contains('is-current'),
+    ).toBe(false)
+  })
+
+  it('does not remount TreeV2 when the parent accepts a selection request', async () => {
+    const selectedKey = ref<string | null>(null)
+    const Harness = defineComponent({
+      setup() {
+        return () =>
+          h(SceneTreePanel, {
+            nodes: flatScene(3_000),
+            selectedKey: selectedKey.value,
+            expandedKeys: ['scene-root'],
+            onRequestSelect: (uuid: ObjectUuid) => {
+              selectedKey.value = uuid
+            },
+          })
+      },
+    })
+    const wrapper = mount(Harness)
+    await flushPromises()
+
+    const panel = wrapper.getComponent(SceneTreePanel)
+    const originalInstanceUid = panel.getComponent(ElTreeV2).vm.$.uid
+
+    await panel.get('[data-tree-key="object-1"]').trigger('click')
+    await flushPromises()
+
+    const acceptedTree = panel.getComponent(ElTreeV2)
+    const controller = (
+      acceptedTree.vm as unknown as {
+        $: {
+          exposed: {
+            getCurrentKey: () => string | undefined
+          }
+        }
+      }
+    ).$.exposed
+
+    expect(selectedKey.value).toBe('object-1')
+    expect(acceptedTree.vm.$.uid).toBe(originalInstanceUid)
+    expect(controller.getCurrentKey()).toBe('object-1')
+  })
+
   it('flattens a 10,000-level virtual hierarchy without losing search, selection, or reveal', async () => {
     const nodes = shallowRef(markRaw(deepScene(10_000)))
     const selectedKey = ref<string | null>(null)
