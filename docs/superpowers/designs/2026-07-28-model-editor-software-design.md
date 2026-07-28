@@ -297,8 +297,9 @@ interface FileDescriptorDto {
 ```
 
 队列项和历史快照只持有可序列化的 `FileDescriptorDto`，不得持有 `File`。
-`resourceFileId` 在单个 bundle 生命周期内稳定，由 `ResourceBundle` 用于查回私有
-文件索引；DTO 自身不能读取文件，也不能延长文件所有权。
+`resourceFileId` 是每个 bundle 实例独立生成、不可由 `bundleId`、路径或输入顺序
+推导的 capability ID；它在该实例生命周期内稳定，由 `ResourceBundle` 用于查回
+私有文件索引。DTO 自身不能读取文件，也不能延长文件所有权。
 
 `progress = null` 表示加载器没有可靠的字节级进度，此时界面显示阶段和不定进度，
 不能伪造百分比。
@@ -565,18 +566,26 @@ interface ResourceAttempt {
 
 真实 `File` 只存在于 `ResourceBundle` 的私有 descriptor 和
 `resourceFileId -> descriptor` 索引中。`listMainFiles()` 不暴露该 descriptor；
-`createAttempt()` 只接收 DTO，并按 `resourceFileId` 查回当前 bundle 的主文件。
-伪造、跨 bundle 或已释放的 ID 均不能重新获得 `File`。
+`createAttempt()` 只接收 DTO，先且只读取一次 `resourceFileId`，再用同一快照值
+完成当前 bundle 的 descriptor 查找和主文件资格判断。默认 ID 使用实例级随机
+capability；bundle 内发生碰撞时重新生成。因此伪造、跨 bundle、用相同
+`bundleId` 重建后的旧 DTO 或已释放 ID 均不能重新获得 `File`。
+
+构造 bundle 时预建大小写敏感/不敏感的规范化相对路径索引，以及大小写敏感/
+不敏感的 basename 索引。依赖解析只做 O(1) 候选查询，不在每次请求时重新遍历
+和规范化全部文件；`release()` 同时清空四类路径索引。
 
 路径处理顺序：
 
 1. 使用 `webkitRelativePath`，不可用时使用 `File.name`。
 2. 将反斜杠转换为 `/`。
 3. 去除查询参数和片段。
-4. 安全解码 URL 编码。
+4. 在单一入口安全解码 URL 编码一次，产出 canonical request；后续分类、相对
+   路径解析和匹配复用同一 canonical 值，禁止再次解码。
 5. 解码后再次规范化反斜杠，再以主模型虚拟目录解析 `.` 和 `..`。
-6. 在任何 basename fallback 前，对请求进行安全规范化和 URI 分类；HTTP(S)
-   scheme、编码 scheme、Windows UNC 和规范化后的协议相对 URL 均阻断。
+6. 在任何 basename fallback 前，对 canonical request 进行 URI 分类；HTTP(S)
+   scheme、仍含编码 scheme/authority 边界的嵌套编码、Windows UNC，以及解码
+   后由前导空白暴露出的协议相对 URL 均阻断。
 7. 合法 `data:` URI 原样返回；明显非法的 `data:` 请求阻断，不进入本地回退。
 8. 首先按大小写敏感的规范化相对路径精确匹配。
 9. 精确路径不存在时，允许唯一的大小写不敏感相对路径匹配并产生警告。
