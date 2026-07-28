@@ -214,7 +214,6 @@ function isStrictBase64Payload(value: string, startIndex: number): boolean {
   let characterCount = 0
   let paddingCount = 0
   let seenPadding = false
-  let lastDataValue = -1
 
   for (let index = startIndex; index < value.length; index += 1) {
     let code = value.charCodeAt(index)
@@ -248,23 +247,17 @@ function isStrictBase64Payload(value: string, startIndex: number): boolean {
     if (decodedValue === -1 || seenPadding) {
       return false
     }
-    lastDataValue = decodedValue
     characterCount += 1
   }
 
   if (characterCount === 0) {
     return true
   }
-  if (characterCount % 4 !== 0 || lastDataValue === -1) {
-    return false
+  if (paddingCount > 0) {
+    return characterCount % 4 === 0
   }
-  if (paddingCount === 2) {
-    return (lastDataValue & 0x0f) === 0
-  }
-  if (paddingCount === 1) {
-    return (lastDataValue & 0x03) === 0
-  }
-  return paddingCount === 0
+  // Browser forgiving-base64 accepts unpadded remainders 2 and 3.
+  return characterCount % 4 !== 1
 }
 
 function isValidDataUri(value: string): boolean {
