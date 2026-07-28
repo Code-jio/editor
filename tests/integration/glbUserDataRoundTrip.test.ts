@@ -96,6 +96,12 @@ async function reloadGlb(data: ArrayBuffer): Promise<THREE.Group> {
   return loaded.scene
 }
 
+async function reloadGlbWithAnimations(
+  data: ArrayBuffer,
+): Promise<Awaited<ReturnType<GLTFLoader['parseAsync']>>> {
+  return new GLTFLoader().parseAsync(data, '')
+}
+
 const token: OperationToken = {
   workspaceGeneration: 4,
   operationId: 'export-roundtrip',
@@ -275,6 +281,166 @@ describe('GLB userData export round-trip', () => {
     expect(secondClip.tracks).toHaveLength(1)
   })
 
+  it('round-trips UUID-targeted animations for unnamed single and multiple roots without mutating source clips', async () => {
+    const firstId = modelId('model-1')
+    const secondId = modelId('model-2')
+    const firstRoot = new THREE.Group()
+    const secondRoot = new THREE.Group()
+    const firstTrack = new THREE.VectorKeyframeTrack(
+      `${firstRoot.uuid}.position`,
+      [0, 1],
+      [0, 0, 0, 1, 0, 0],
+    )
+    const secondTrack = new THREE.VectorKeyframeTrack(
+      `${secondRoot.uuid}.scale`,
+      [0, 1],
+      [1, 1, 1, 2, 2, 2],
+    )
+    const firstClip = new THREE.AnimationClip(
+      'AnonymousSingleMove',
+      1,
+      [firstTrack],
+    )
+    const secondClip = new THREE.AnimationClip(
+      'AnonymousSecondScale',
+      1,
+      [secondTrack],
+    )
+    const singleService = new GlbExportService(
+      source([
+        modelView(firstId, firstRoot, {
+          animations: [firstClip],
+        }),
+      ]),
+    )
+
+    const singleArtifact = await singleService.export({
+      scope: { kind: 'model', modelId: firstId },
+      token,
+    })
+    const singleReloaded = await reloadGlbWithAnimations(
+      singleArtifact.data,
+    )
+
+    expect(singleReloaded.animations).toHaveLength(1)
+    expect(singleReloaded.animations[0]?.tracks).toHaveLength(1)
+    expect(singleReloaded.animations[0]?.tracks[0]?.name).toMatch(
+      /\.position$/u,
+    )
+
+    const multipleService = new GlbExportService(
+      source([
+        modelView(firstId, firstRoot, {
+          animations: [firstClip],
+        }),
+        modelView(secondId, secondRoot, {
+          animations: [secondClip],
+        }),
+      ]),
+    )
+    const multipleArtifact = await multipleService.export({
+      scope: { kind: 'all' },
+      token,
+    })
+    const multipleReloaded = await reloadGlbWithAnimations(
+      multipleArtifact.data,
+    )
+
+    expect(
+      multipleReloaded.animations.map((clip) => clip.tracks.length),
+    ).toEqual([1, 1])
+    expect(firstClip.tracks).toEqual([firstTrack])
+    expect(secondClip.tracks).toEqual([secondTrack])
+    expect(firstTrack.name).toBe(`${firstRoot.uuid}.position`)
+    expect(secondTrack.name).toBe(`${secondRoot.uuid}.scale`)
+  })
+
+  it('round-trips an unnamed Bone UUID animation through a skeleton-aware clone', async () => {
+    const id = modelId('model-1')
+    const root = new THREE.Group()
+    const bone = new THREE.Bone()
+    const geometry = new THREE.BufferGeometry()
+    geometry.setAttribute(
+      'position',
+      new THREE.Float32BufferAttribute([0, 0, 0], 3),
+    )
+    geometry.setAttribute(
+      'skinIndex',
+      new THREE.Uint16BufferAttribute([0, 0, 0, 0], 4),
+    )
+    geometry.setAttribute(
+      'skinWeight',
+      new THREE.Float32BufferAttribute([1, 0, 0, 0], 4),
+    )
+    const skinnedMesh = new THREE.SkinnedMesh(
+      geometry,
+      new THREE.MeshStandardMaterial(),
+    )
+    skinnedMesh.add(bone)
+    skinnedMesh.bind(new THREE.Skeleton([bone]))
+    root.add(skinnedMesh)
+    const track = new THREE.QuaternionKeyframeTrack(
+      `${bone.uuid}.quaternion`,
+      [0, 1],
+      [0, 0, 0, 1, 0, 0.7071068, 0, 0.7071068],
+    )
+    const clip = new THREE.AnimationClip('AnonymousBoneTurn', 1, [track])
+    const service = new GlbExportService(
+      source([modelView(id, root, { animations: [clip] })]),
+    )
+
+    const artifact = await service.export({
+      scope: { kind: 'model', modelId: id },
+      token,
+    })
+    const reloaded = await reloadGlbWithAnimations(artifact.data)
+
+    expect(reloaded.animations).toHaveLength(1)
+    expect(reloaded.animations[0]?.tracks).toHaveLength(1)
+    expect(reloaded.animations[0]?.tracks[0]?.name).toMatch(
+      /\.quaternion$/u,
+    )
+    expect(clip.tracks).toEqual([track])
+    expect(track.name).toBe(`${bone.uuid}.quaternion`)
+  })
+
+  it('uses one immutable source snapshot for preflight, cloning, revisions, and export', async () => {
+    const id = modelId('model-1')
+    const validatedRoot = new THREE.Group()
+    validatedRoot.userData = { version: 'validated' }
+    const changedRoot = new THREE.Group()
+    changedRoot.userData = { invalid: 1n }
+    let reads = 0
+    const statefulSource: ExportModelSource = {
+      listModels: () => {
+        reads += 1
+        return reads === 1
+          ? [modelView(id, validatedRoot, { revision: 2 })]
+          : [modelView(id, changedRoot, { revision: 9 })]
+      },
+      getModel: () => undefined,
+    }
+    let capturedUserData: unknown
+    const service = new GlbExportService(statefulSource, {
+      exporterFactory: () => ({
+        parseAsync: async (input) => {
+          const roots = Array.isArray(input) ? input : [input]
+          capturedUserData = roots[0]?.userData
+          return new ArrayBuffer(8)
+        },
+      }),
+    })
+
+    const artifact = await service.export({
+      scope: { kind: 'all' },
+      token,
+    })
+
+    expect(reads).toBe(1)
+    expect(capturedUserData).toEqual({ version: 'validated' })
+    expect(artifact.exportedRevisions).toEqual(new Map([[id, 2]]))
+  })
+
   it('does not invoke the exporter for an empty all scope', async () => {
     const parseAsync = vi.fn(
       async (
@@ -438,6 +604,32 @@ describe('GLB userData export round-trip', () => {
     expect(clonedMesh?.skeleton.bones).not.toContain(bone)
     expect(clone.userData).toEqual(root.userData)
     expect(clone.userData).not.toBe(root.userData)
+  })
+
+  it('preserves source UUIDs in an isolated clone without duplicate or cyclic mappings', () => {
+    const root = new THREE.Group()
+    const first = new THREE.Group()
+    const second = new THREE.Group()
+    root.add(first)
+    first.add(second)
+    const sourceObjects = [root, first, second]
+    const sourceUuids = sourceObjects.map((object) => object.uuid)
+
+    const clone = cloneModelRootForExport(root)
+    const cloneObjects = [
+      clone,
+      clone.children[0]!,
+      clone.children[0]!.children[0]!,
+    ]
+
+    expect(cloneObjects.map((object) => object.uuid)).toEqual(sourceUuids)
+    expect(new Set(cloneObjects).size).toBe(cloneObjects.length)
+    expect(new Set(cloneObjects.map((object) => object.uuid)).size).toBe(
+      cloneObjects.length,
+    )
+    expect(sourceObjects.map((object) => object.uuid)).toEqual(sourceUuids)
+    expect(cloneObjects.every((object) => !sourceObjects.includes(object)))
+      .toBe(true)
   })
 
   it('clones a non-skinned 10k-deep hierarchy without overflowing the stack', () => {
