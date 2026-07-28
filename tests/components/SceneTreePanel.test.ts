@@ -1,0 +1,297 @@
+import { flushPromises, mount } from '@vue/test-utils'
+import { ElTree, ElTreeV2 } from 'element-plus'
+import { nextTick } from 'vue'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+import SceneTreePanel from '@/components/editor/SceneTreePanel.vue'
+import type {
+  ModelId,
+  ObjectUuid,
+  SceneTreeNodeDto,
+} from '@/types/editor'
+
+function objectNode(
+  key: string,
+  overrides: Partial<SceneTreeNodeDto> = {},
+): SceneTreeNodeDto {
+  return {
+    key,
+    kind: 'object',
+    modelId: 'model-1' as ModelId,
+    objectUuid: key as ObjectUuid,
+    parentKey: 'scene-root',
+    label: key,
+    sourceName: 'assembly.glb',
+    objectType: 'Mesh',
+    userDataKeyCount: 0,
+    hasUserData: false,
+    isModelRoot: false,
+    isDirtyModel: false,
+    searchableText: `${key} mesh`,
+    children: [],
+    ...overrides,
+  }
+}
+
+function scene(children: SceneTreeNodeDto[]): SceneTreeNodeDto[] {
+  return [
+    {
+      key: 'scene-root',
+      kind: 'virtual-root',
+      label: '场景',
+      userDataKeyCount: 0,
+      hasUserData: false,
+      isModelRoot: false,
+      isDirtyModel: false,
+      searchableText: '场景 scene',
+      children,
+    },
+  ]
+}
+
+function flatScene(objectCount: number): SceneTreeNodeDto[] {
+  const children = Array.from({ length: objectCount }, (_, index) =>
+    objectNode(`object-${index}`, {
+      isModelRoot: index === 0,
+      parentKey: 'scene-root',
+    }),
+  )
+
+  return scene(children)
+}
+
+function selectionScene(): SceneTreeNodeDto[] {
+  const target = objectNode('target', {
+    label: 'Target Bolt',
+    parentKey: 'group',
+    searchableText: 'target bolt mesh serial',
+    userDataKeyCount: 1,
+    hasUserData: true,
+  })
+  const sibling = objectNode('sibling', {
+    label: 'Hydraulic Hose',
+    parentKey: 'group',
+    searchableText: 'hydraulic hose line pressure',
+    objectType: 'Line',
+  })
+  const group = objectNode('group', {
+    label: 'Fastener Group',
+    parentKey: 'model-root',
+    searchableText: 'fastener group group',
+    objectType: 'Group',
+    children: [target, sibling],
+  })
+  const modelRoot = objectNode('model-root', {
+    label: 'Assembly',
+    parentKey: 'scene-root',
+    isModelRoot: true,
+    searchableText: 'assembly group assembly.glb',
+    objectType: 'Group',
+    children: [group],
+  })
+
+  return scene([modelRoot])
+}
+
+describe('SceneTreePanel', () => {
+  beforeEach(() => {
+    Element.prototype.scrollIntoView = vi.fn()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('uses ElTree below 3,000 object nodes and ElTreeV2 at 3,000', async () => {
+    const standard = mount(SceneTreePanel, {
+      props: {
+        nodes: flatScene(2_999),
+        selectedKey: null,
+      },
+    })
+
+    expect(standard.findComponent(ElTree).exists()).toBe(true)
+    expect(standard.findComponent(ElTreeV2).exists()).toBe(false)
+    expect(
+      standard.get('[data-testid="scene-tree-standard"]').attributes(
+        'data-object-count',
+      ),
+    ).toBe('2999')
+    standard.unmount()
+
+    const virtual = mount(SceneTreePanel, {
+      props: {
+        nodes: flatScene(3_000),
+        selectedKey: null,
+      },
+    })
+
+    expect(virtual.findComponent(ElTreeV2).exists()).toBe(true)
+    expect(virtual.findComponent(ElTree).exists()).toBe(false)
+    expect(
+      virtual.get('[data-testid="scene-tree-virtual"]').attributes(
+        'data-object-count',
+      ),
+    ).toBe('3000')
+  })
+
+  it('renders the virtual root and compact object metadata without changing DTOs', async () => {
+    const modelRoot = objectNode('model-root', {
+      label: 'Valve Body',
+      isModelRoot: true,
+      isDirtyModel: true,
+      hasUserData: true,
+      userDataKeyCount: 3,
+      objectType: 'Group',
+    })
+    const nodes = scene([modelRoot])
+    const snapshot = structuredClone(nodes)
+    const wrapper = mount(SceneTreePanel, {
+      props: {
+        nodes,
+        selectedKey: null,
+      },
+    })
+
+    expect(wrapper.get('[data-tree-key="scene-root"]').text()).toContain(
+      '场景',
+    )
+    const row = wrapper.get('[data-tree-key="model-root"]')
+    expect(row.text()).toContain('Group')
+    expect(row.text()).toContain('Valve Body')
+    expect(row.text()).toContain('userData 3')
+    expect(row.text()).toContain('未导出')
+    expect(row.text()).toContain('assembly.glb')
+
+    await row.get('button[aria-label="导出模型 Valve Body"]').trigger('click')
+
+    expect(wrapper.emitted('export-model')).toEqual([['model-1']])
+    expect(wrapper.emitted('request-select')).toBeUndefined()
+    expect(nodes).toEqual(snapshot)
+  })
+
+  it('keeps matching ancestors visible and emits controlled search changes', async () => {
+    const wrapper = mount(SceneTreePanel, {
+      attachTo: document.body,
+      props: {
+        nodes: selectionScene(),
+        selectedKey: null,
+        searchQuery: '',
+      },
+    })
+
+    await wrapper.get('input[aria-label="搜索场景树"]').setValue('serial')
+    expect(wrapper.emitted('update:search-query')).toEqual([['serial']])
+
+    await wrapper.setProps({ searchQuery: 'serial' })
+    await flushPromises()
+
+    const sceneRow = wrapper.get('[data-tree-key="scene-root"]')
+    const modelRow = wrapper.get('[data-tree-key="model-root"]')
+    const groupRow = wrapper.get('[data-tree-key="group"]')
+    const targetRow = wrapper.get('[data-tree-key="target"]')
+    const siblingRow = wrapper.get('[data-tree-key="sibling"]')
+
+    expect(sceneRow.attributes('data-search-visible')).toBe('true')
+    expect(modelRow.attributes('data-search-visible')).toBe('true')
+    expect(groupRow.attributes('data-search-visible')).toBe('true')
+    expect(targetRow.attributes('data-search-match')).toBe('true')
+    expect(siblingRow.attributes('data-search-visible')).toBe('false')
+    expect(siblingRow.element.closest('.el-tree-node')).toHaveClass(
+      'is-hidden',
+    )
+  })
+
+  it('rolls an optimistic Tree highlight back to the authoritative selection', async () => {
+    const oldNode = objectNode('old', {
+      label: 'Existing selection',
+      isModelRoot: true,
+    })
+    const nextNode = objectNode('next', { label: 'Requested selection' })
+    const nodes = scene([oldNode, nextNode])
+    const wrapper = mount(SceneTreePanel, {
+      attachTo: document.body,
+      props: {
+        nodes,
+        selectedKey: 'old',
+        expandedKeys: ['scene-root'],
+      },
+    })
+    await flushPromises()
+
+    await wrapper.get('[data-tree-key="next"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.emitted('request-select')).toEqual([['next']])
+    expect(
+      wrapper
+        .get('[data-tree-key="old"]')
+        .element.closest('.el-tree-node'),
+    ).toHaveClass('is-current')
+    expect(
+      wrapper
+        .get('[data-tree-key="next"]')
+        .element.closest('.el-tree-node'),
+    ).not.toHaveClass('is-current')
+  })
+
+  it('expands selected ancestors, reveals a standard-tree node, and reports keys', async () => {
+    const wrapper = mount(SceneTreePanel, {
+      attachTo: document.body,
+      props: {
+        nodes: selectionScene(),
+        selectedKey: null,
+        expandedKeys: ['scene-root', 'model-root'],
+      },
+    })
+
+    await wrapper.setProps({ selectedKey: 'target' })
+    await flushPromises()
+
+    const updates = wrapper.emitted('update:expanded-keys') ?? []
+    const lastUpdate = updates.at(-1)?.[0] as string[] | undefined
+    expect(lastUpdate).toEqual(
+      expect.arrayContaining(['scene-root', 'model-root', 'group']),
+    )
+    expect(Element.prototype.scrollIntoView).toHaveBeenCalled()
+    expect(
+      wrapper
+        .get('[data-tree-key="target"]')
+        .element.closest('.el-tree-node'),
+    ).toHaveClass('is-current')
+  })
+
+  it('uses TreeV2 explicit data, expanded, current, and scroll APIs', async () => {
+    const nodes = flatScene(3_000)
+    const wrapper = mount(SceneTreePanel, {
+      props: {
+        nodes,
+        selectedKey: null,
+        expandedKeys: ['scene-root'],
+      },
+    })
+    await flushPromises()
+
+    const tree = wrapper.getComponent(ElTreeV2)
+    const setData = vi.spyOn(tree.vm, 'setData')
+    const setExpandedKeys = vi.spyOn(tree.vm, 'setExpandedKeys')
+    const setCurrentKey = vi.spyOn(tree.vm, 'setCurrentKey')
+    const scrollToNode = vi.spyOn(tree.vm, 'scrollToNode')
+    const changedNodes = flatScene(3_000)
+    changedNodes[0]!.label = '工作区'
+
+    await wrapper.setProps({
+      nodes: changedNodes,
+      selectedKey: 'object-2999',
+    })
+    await nextTick()
+    await flushPromises()
+
+    expect(setData).toHaveBeenCalled()
+    expect(setExpandedKeys).toHaveBeenCalledWith(
+      expect.arrayContaining(['scene-root']),
+    )
+    expect(setCurrentKey).toHaveBeenCalledWith('object-2999')
+    expect(scrollToNode).toHaveBeenCalledWith('object-2999', 'smart')
+  })
+})
