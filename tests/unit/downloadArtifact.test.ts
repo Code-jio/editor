@@ -39,6 +39,8 @@ const token: OperationToken = {
 
 function environment(options: {
   click?: () => void
+  remove?: () => void
+  revokeObjectURL?: (url: string) => void
   afterClickTask?: () => Promise<void>
   assertTokenCurrent?: (value: OperationToken) => void
 } = {}): {
@@ -49,7 +51,7 @@ function environment(options: {
   revokeObjectURL: ReturnType<typeof vi.fn>
   remove: ReturnType<typeof vi.fn>
 } {
-  const remove = vi.fn()
+  const remove = vi.fn(options.remove)
   const anchor: DownloadAnchor = {
     href: '',
     download: '',
@@ -61,7 +63,7 @@ function environment(options: {
       new Blob([data], { type: mimeType }),
   )
   const createObjectURL = vi.fn(() => 'blob:export-1')
-  const revokeObjectURL = vi.fn()
+  const revokeObjectURL = vi.fn(options.revokeObjectURL)
   return {
     environment: {
       createBlob,
@@ -157,5 +159,32 @@ describe('BrowserDownloadPort', () => {
     await expect(port.download(artifact(), token)).rejects.toBe(blobError)
     expect(fixture.createObjectURL).not.toHaveBeenCalled()
     expect(fixture.revokeObjectURL).not.toHaveBeenCalled()
+  })
+
+  it('attempts both cleanup actions and preserves the click failure with cleanup diagnostics', async () => {
+    const clickError = new Error('click failed')
+    const removeError = new Error('anchor removal failed')
+    const revokeError = new Error('URL revocation failed')
+    const fixture = environment({
+      click: () => {
+        throw clickError
+      },
+      remove: () => {
+        throw removeError
+      },
+      revokeObjectURL: () => {
+        throw revokeError
+      },
+    })
+    const port = new BrowserDownloadPort(fixture.environment)
+
+    await expect(port.download(artifact(), token)).rejects.toEqual(
+      expect.objectContaining({
+        name: 'AggregateError',
+        errors: [clickError, removeError, revokeError],
+      }),
+    )
+    expect(fixture.remove).toHaveBeenCalledTimes(1)
+    expect(fixture.revokeObjectURL).toHaveBeenCalledTimes(1)
   })
 })
