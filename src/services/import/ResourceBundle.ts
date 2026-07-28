@@ -362,6 +362,8 @@ function isValidDataUri(value: string): boolean {
   )
 }
 
+type AttemptCleanup = () => void
+
 class LocalResourceAttempt implements ResourceAttempt {
   readonly #mainFile: FileDescriptor
   readonly #pathIndexes: ResourcePathIndexes
@@ -380,12 +382,17 @@ class LocalResourceAttempt implements ResourceAttempt {
     fileReader: ResourceFileReader,
     objectUrls: ObjectUrlPort,
     onDispose: () => void,
+    registerCleanup: (
+      attempt: LocalResourceAttempt,
+      cleanup: AttemptCleanup,
+    ) => void,
   ) {
     this.#mainFile = mainFile
     this.#pathIndexes = pathIndexes
     this.#fileReader = fileReader
     this.#objectUrls = objectUrls
     this.#onDispose = onDispose
+    registerCleanup(this, () => this.#disposeInternal())
   }
 
   readMainAsArrayBuffer(): Promise<ArrayBuffer> {
@@ -452,6 +459,10 @@ class LocalResourceAttempt implements ResourceAttempt {
   }
 
   dispose(): void {
+    this.#disposeInternal()
+  }
+
+  #disposeInternal(): void {
     if (this.#disposed) {
       return
     }
@@ -576,18 +587,27 @@ class LocalResourceAttempt implements ResourceAttempt {
   }
 }
 
+type BundleReleaseState =
+  | 'active'
+  | 'releasing'
+  | 'release-pending'
+  | 'released'
+
 export class LocalResourceBundle implements ResourceBundle {
   readonly bundleId: ResourceBundleId
   readonly batchId: BatchId
   readonly #fileReader: ResourceFileReader
   readonly #objectUrls: ObjectUrlPort
-  readonly #attempts = new Set<LocalResourceAttempt>()
+  readonly #attemptCleanups = new Map<
+    LocalResourceAttempt,
+    AttemptCleanup
+  >()
   readonly #pathIndexes: ResourcePathIndexes
   #files: FileDescriptor[]
   #mainFiles: FileDescriptor[]
   readonly #filesById = new Map<ResourceFileId, FileDescriptor>()
   readonly #mainFileIds = new Set<ResourceFileId>()
-  #released = false
+  #releaseState: BundleReleaseState = 'active'
 
   constructor(options: CreateResourceBundleOptions) {
     this.bundleId = options.bundleId
@@ -621,8 +641,12 @@ export class LocalResourceBundle implements ResourceBundle {
   }
 
   createAttempt(mainFile: FileDescriptorDto): ResourceAttempt {
-    if (this.#released) {
-      throw new Error('ResourceBundle has been released')
+    if (this.#releaseState !== 'active') {
+      throw new Error(
+        this.#releaseState === 'released'
+          ? 'ResourceBundle has been released'
+          : 'ResourceBundle release is pending',
+      )
     }
     const resourceFileId = mainFile.resourceFileId
     const ownedMainFile = this.#filesById.get(resourceFileId)
@@ -638,29 +662,45 @@ export class LocalResourceBundle implements ResourceBundle {
       this.#pathIndexes,
       this.#fileReader,
       this.#objectUrls,
-      () => this.#attempts.delete(attempt),
+      () => this.#attemptCleanups.delete(attempt),
+      (registeredAttempt, cleanup) => {
+        this.#attemptCleanups.set(registeredAttempt, cleanup)
+      },
     )
-    this.#attempts.add(attempt)
     return attempt
   }
 
   release(): void {
-    if (this.#released) {
+    if (
+      this.#releaseState === 'released' ||
+      this.#releaseState === 'releasing'
+    ) {
       return
     }
-    this.#released = true
+    this.#releaseState = 'releasing'
 
     const errors: unknown[] = []
-    try {
-      for (const attempt of [...this.#attempts]) {
-        try {
-          attempt.dispose()
-        } catch (error) {
-          errors.push(error)
-        }
+    for (const [attempt, cleanup] of [
+      ...this.#attemptCleanups.entries(),
+    ]) {
+      try {
+        cleanup()
+        this.#attemptCleanups.delete(attempt)
+      } catch (error) {
+        this.#attemptCleanups.set(attempt, cleanup)
+        errors.push(error)
       }
-    } finally {
-      this.#attempts.clear()
+    }
+
+    if (errors.length > 0) {
+      this.#releaseState = 'release-pending'
+      throw new AggregateError(
+        errors,
+        'One or more resource attempts could not be disposed.',
+      )
+    }
+
+    try {
       this.#filesById.clear()
       this.#mainFileIds.clear()
       this.#pathIndexes.exactRelativePath.clear()
@@ -669,13 +709,10 @@ export class LocalResourceBundle implements ResourceBundle {
       this.#pathIndexes.insensitiveBasename.clear()
       this.#mainFiles = []
       this.#files = []
-    }
-
-    if (errors.length > 0) {
-      throw new AggregateError(
-        errors,
-        'One or more resource attempts could not be disposed.',
-      )
+      this.#releaseState = 'released'
+    } catch (error) {
+      this.#releaseState = 'release-pending'
+      throw error
     }
   }
 }
