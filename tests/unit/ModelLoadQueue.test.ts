@@ -994,6 +994,53 @@ describe('ModelLoadQueue', () => {
     ).toHaveLength(2)
   })
 
+  it('keeps failed reset cleanup pending until the active terminal cleanup retries it', async () => {
+    const { registry, createBundle } = createRegistryHarness()
+    const bundle = createBundle(['active.glb', 'remove.obj'])
+    const controlled = createControlledExecutor()
+    const queue = createQueue(registry, controlled.executor)
+    const originalRelease = registry.releaseReference.bind(registry)
+    let releaseMayFail = true
+    const releaseReference = vi
+      .spyOn(registry, 'releaseReference')
+      .mockImplementation((bundleId, referenceId, options) => {
+        if (releaseMayFail && referenceId === 'queue-2') {
+          throw new Error('pending release remains unavailable')
+        }
+        originalRelease(bundleId, referenceId, options)
+      })
+
+    const result = queue.appendBatch(bundle)
+    const active = await controlled.waitForCall(0)
+
+    queue.remove(result.queuedItemIds[1]!)
+    expect(() => queue.clearForWorkspaceReset(9)).not.toThrow()
+    expect(
+      releaseReference.mock.calls.filter(([, referenceId]) =>
+        referenceId === result.queuedItemIds[1],
+      ),
+    ).toHaveLength(2)
+    expect(getCleanupDiagnostics(queue)).toContainEqual(
+      expect.objectContaining({
+        stage: 'workspace-reset',
+        queueItemId: result.queuedItemIds[1],
+      }),
+    )
+    expect(registry.get(bundle.bundleId)).toBe(bundle)
+
+    releaseMayFail = false
+    const idle = waitForIdle(queue)
+    active.gate.resolve()
+    await idle
+
+    expect(registry.get(bundle.bundleId)).toBeUndefined()
+    expect(
+      releaseReference.mock.calls.filter(([, referenceId]) =>
+        referenceId === result.queuedItemIds[1],
+      ),
+    ).toHaveLength(3)
+  })
+
   it('clears all non-active history despite release failures and retries pending ownership on dispose', async () => {
     const { registry, createBundle } = createRegistryHarness()
     const bundle = createBundle(['active.glb', 'second.gltf', 'third.obj'])
