@@ -1,10 +1,12 @@
 import * as THREE from 'three'
+import type { GLTFExporterOptions } from 'three/addons/exporters/GLTFExporter.js'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { describe, expect, it, vi } from 'vitest'
 
 import {
   cloneModelRootForExport,
   ExportGenerationError,
+  ExportPreflightError,
   GlbExportService,
 } from '@/services/export/GlbExportService'
 import type {
@@ -214,6 +216,164 @@ describe('GLB userData export round-trip', () => {
     ])
     expect(reloaded.children[0]?.userData).toMatchObject({ order: 1 })
     expect(reloaded.children[1]?.userData).toMatchObject({ order: 2 })
+  })
+
+  it('round-trips every model animation when exporting multiple roots', async () => {
+    const firstId = modelId('model-1')
+    const secondId = modelId('model-2')
+    const firstRoot = new THREE.Group()
+    firstRoot.name = 'FirstAnimatedRoot'
+    const secondRoot = new THREE.Group()
+    secondRoot.name = 'SecondAnimatedRoot'
+    const firstClip = new THREE.AnimationClip('FirstMove', 1, [
+      new THREE.VectorKeyframeTrack(
+        'FirstAnimatedRoot.position',
+        [0, 1],
+        [0, 0, 0, 1, 0, 0],
+      ),
+    ])
+    const secondClip = new THREE.AnimationClip('SecondScale', 1, [
+      new THREE.VectorKeyframeTrack(
+        'SecondAnimatedRoot.scale',
+        [0, 1],
+        [1, 1, 1, 2, 2, 2],
+      ),
+    ])
+    const firstAnimations = [firstClip]
+    const secondAnimations = [secondClip]
+    const first = modelView(firstId, firstRoot, {
+      animations: firstAnimations,
+    })
+    const second = modelView(secondId, secondRoot, {
+      animations: secondAnimations,
+    })
+    const service = new GlbExportService(source([first, second]))
+
+    const artifact = await service.export({
+      scope: { kind: 'all' },
+      token,
+    })
+    const reloaded = await new GLTFLoader().parseAsync(artifact.data, '')
+
+    expect(reloaded.animations.map((clip) => clip.name)).toEqual([
+      'FirstMove',
+      'SecondScale',
+    ])
+    expect(
+      reloaded.animations.flatMap((clip) =>
+        clip.tracks.map((track) => track.name),
+      ),
+    ).toEqual([
+      'FirstAnimatedRoot.position',
+      'SecondAnimatedRoot.scale',
+    ])
+    expect(first.animations).toBe(firstAnimations)
+    expect(second.animations).toBe(secondAnimations)
+    expect(firstAnimations).toEqual([firstClip])
+    expect(secondAnimations).toEqual([secondClip])
+    expect(firstClip.tracks).toHaveLength(1)
+    expect(secondClip.tracks).toHaveLength(1)
+  })
+
+  it('does not invoke the exporter for an empty all scope', async () => {
+    const parseAsync = vi.fn(
+      async (
+        _input: THREE.Object3D | THREE.Object3D[],
+        _options?: GLTFExporterOptions,
+      ) => new ArrayBuffer(8),
+    )
+    const service = new GlbExportService(source([]), {
+      exporterFactory: () => ({ parseAsync }),
+    })
+
+    await expect(
+      service.export({
+        scope: { kind: 'all' },
+        token,
+      }),
+    ).rejects.toBeInstanceOf(ExportPreflightError)
+    expect(parseAsync).not.toHaveBeenCalled()
+  })
+
+  it('uses a flat animation list for one root without mutating its source list', async () => {
+    const id = modelId('model-1')
+    const root = new THREE.Group()
+    root.name = 'SingleAnimatedRoot'
+    const clip = new THREE.AnimationClip('SingleMove', 1, [
+      new THREE.VectorKeyframeTrack(
+        'SingleAnimatedRoot.position',
+        [0, 1],
+        [0, 0, 0, 1, 0, 0],
+      ),
+    ])
+    const animations = [clip]
+    const model = modelView(id, root, { animations })
+    const parseAsync = vi.fn(
+      async (
+        _input: THREE.Object3D | THREE.Object3D[],
+        _options?: GLTFExporterOptions,
+      ) => new ArrayBuffer(8),
+    )
+    const service = new GlbExportService(source([model]), {
+      exporterFactory: () => ({ parseAsync }),
+    })
+
+    await service.export({
+      scope: { kind: 'model', modelId: id },
+      token,
+    })
+
+    expect(parseAsync).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.objectContaining({
+        animations: [clip],
+      }),
+    )
+    expect(model.animations).toBe(animations)
+    expect(animations).toEqual([clip])
+    expect(root.parent).toBeNull()
+  })
+
+  it('uses one animation list per root without mutating any model list', async () => {
+    const firstRoot = new THREE.Group()
+    const secondRoot = new THREE.Group()
+    const firstClip = new THREE.AnimationClip('FirstMove', 1, [])
+    const secondClip = new THREE.AnimationClip('SecondMove', 1, [])
+    const firstAnimations = [firstClip]
+    const secondAnimations = [secondClip]
+    const first = modelView(modelId('model-1'), firstRoot, {
+      animations: firstAnimations,
+    })
+    const second = modelView(modelId('model-2'), secondRoot, {
+      animations: secondAnimations,
+    })
+    const parseAsync = vi.fn(
+      async (
+        _input: THREE.Object3D | THREE.Object3D[],
+        _options?: GLTFExporterOptions,
+      ) => new ArrayBuffer(8),
+    )
+    const service = new GlbExportService(source([first, second]), {
+      exporterFactory: () => ({ parseAsync }),
+    })
+
+    await service.export({
+      scope: { kind: 'all' },
+      token,
+    })
+
+    expect(parseAsync).toHaveBeenCalledWith(
+      expect.any(Array),
+      expect.objectContaining({
+        animations: [[firstClip], [secondClip]],
+      }),
+    )
+    expect(first.animations).toBe(firstAnimations)
+    expect(second.animations).toBe(secondAnimations)
+    expect(firstAnimations).toEqual([firstClip])
+    expect(secondAnimations).toEqual([secondClip])
+    expect(firstRoot.parent).toBeNull()
+    expect(secondRoot.parent).toBeNull()
   })
 
   it('uses an isolated skeleton-aware clone whose skinned mesh points only at cloned bones', () => {
