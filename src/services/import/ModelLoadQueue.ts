@@ -141,7 +141,7 @@ function getTechnicalMessage(error: unknown): string {
   }
 
   try {
-    return JSON.stringify(error)
+    return JSON.stringify(error) ?? String(error)
   } catch {
     return String(error)
   }
@@ -241,14 +241,14 @@ export class ModelLoadQueue {
           item.bundleId,
           item.queueItemId,
         )
+        item.referenceHeld = true
+        retained.push(item)
+
         if (registeredBundle !== bundle) {
           throw new Error(
             `ResourceBundle identity mismatch: ${item.bundleId}`,
           )
         }
-
-        item.referenceHeld = true
-        retained.push(item)
       }
     } catch (error) {
       for (const item of retained) {
@@ -506,7 +506,8 @@ export class ModelLoadQueue {
         operationId ?? `${item.queueItemId}:${item.attempt}`,
     }
     let attempt: ResourceAttempt | null = null
-    let failure: unknown = null
+    let failed = false
+    let failure: unknown
 
     try {
       const bundle = this.#registry.get(item.bundleId)
@@ -524,12 +525,16 @@ export class ModelLoadQueue {
         context,
       )
     } catch (error) {
+      failed = true
       failure = error
     } finally {
       try {
         attempt?.dispose()
       } catch (error) {
-        failure ??= error
+        if (!failed) {
+          failed = true
+          failure = error
+        }
       }
     }
 
@@ -539,7 +544,10 @@ export class ModelLoadQueue {
       || token.workspaceGeneration !== this.#workspaceGeneration
       || item.activeOperationId !== token.operationId
 
-    if (isStale || failure instanceof OperationCancelled) {
+    if (
+      isStale
+      || (failed && failure instanceof OperationCancelled)
+    ) {
       item.status = 'cancelled'
       item.phase = 'finished'
       item.progress = null
@@ -550,7 +558,7 @@ export class ModelLoadQueue {
       return
     }
 
-    if (failure !== null) {
+    if (failed) {
       item.status = 'failed'
       item.phase = 'finished'
       item.progress = null
