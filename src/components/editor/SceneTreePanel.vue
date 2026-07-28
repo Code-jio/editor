@@ -30,17 +30,6 @@ interface StandardTreeNode {
   collapse(): void
 }
 
-interface VirtualTreeController {
-  setData(data: SceneTreeNodeDto[]): void
-  setCurrentKey(key: string | null): void
-  setExpandedKeys(keys: string[]): void
-  scrollToNode(
-    key: string,
-    strategy: 'auto' | 'smart' | 'center' | 'start' | 'end',
-  ): void
-  filter(query: string): void
-}
-
 const props = withDefaults(
   defineProps<{
     nodes: readonly SceneTreeNodeDto[]
@@ -269,21 +258,18 @@ async function syncTreeState(reveal = false): Promise<void> {
   }
 
   if (usesVirtualTree.value) {
-    const controller = virtualTree.value as
-      | VirtualTreeController
-      | null
-      | undefined
+    const controller = virtualTree.value
 
-    if (controller === undefined || controller === null) {
+    if (controller === undefined) {
       return
     }
 
     controller.setData(treeData.value)
     controller.filter(props.searchQuery)
     controller.setExpandedKeys(effectiveExpandedKeys.value)
-    controller.setCurrentKey(props.selectedKey)
 
     if (props.selectedKey !== null) {
+      controller.setCurrentKey(props.selectedKey)
       if (reveal) {
         controller.scrollToNode(props.selectedKey, 'smart')
       }
