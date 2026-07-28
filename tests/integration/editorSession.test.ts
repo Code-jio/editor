@@ -438,6 +438,29 @@ describe('EditorSession transactions', () => {
         }),
       ]),
     )
+
+    const rollbackFailure = new Error('selection rollback failed')
+    const selectedUuid = store.selectedUuid
+    Object.defineProperty(store, 'selectedUuid', {
+      configurable: true,
+      get: () => selectedUuid,
+      set: () => {
+        throw rollbackFailure
+      },
+    })
+    store.setSelection = () => {
+      throw new Error('second selection commit failed')
+    }
+    expect(
+      await harness.session.requestSelection(second.uuid as ObjectUuid),
+    ).toBe(false)
+    expect(diagnostics.at(-1)).toBeInstanceOf(AggregateError)
+    expect((diagnostics.at(-1) as AggregateError).errors).toEqual(
+      expect.arrayContaining([rollbackFailure]),
+    )
+    expect(store.feedback.at(-1)?.detail).toContain(
+      'selection rollback failed',
+    )
   })
 
   it('serializes selected, explicit, and all exports and rejects stale completion', async () => {
@@ -742,15 +765,12 @@ describe('EditorSession transactions', () => {
         EXT_example: { enabled: true },
       },
     }
-    let exportFailure: unknown
+    const exportFailure = new Error('export generation failed')
     const diagnostics: unknown[] = []
     const harness = createHarness({
       diagnostics: (error) => diagnostics.push(error),
       exporter: async () => {
-        if (exportFailure !== undefined) {
-          throw exportFailure
-        }
-        return new ArrayBuffer(8)
+        throw exportFailure
       },
     })
     harness.adapter.enqueue(adapterResult(root))
@@ -769,7 +789,6 @@ describe('EditorSession transactions', () => {
     )
 
     harness.confirmation.warningFailure = undefined
-    exportFailure = new Error('export generation failed')
     await expect(harness.session.exportAll()).rejects.toThrow(
       'GLB generation failed',
     )
