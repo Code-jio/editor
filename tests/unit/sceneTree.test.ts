@@ -5,7 +5,7 @@ import {
   Object3D,
   SphereGeometry,
 } from 'three'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   SCENE_TREE_ROOT_KEY,
@@ -259,6 +259,82 @@ describe('scene-tree projection', () => {
         assembly.uuid,
       ]),
     )
+  })
+
+  it('keeps all-match deep-tree search ancestor work linear', () => {
+    const nodeCount = 512
+    const root = new Group()
+    root.name = 'Match'
+    let parent: Object3D = root
+
+    for (let index = 1; index < nodeCount; index += 1) {
+      const child = new Object3D()
+      child.name = `Match ${index}`
+      parent.add(child)
+      parent = child
+    }
+
+    const projection = projectSceneTree([createModel('linear', root)])
+    const mapGetSpy = vi.spyOn(Map.prototype, 'get')
+    let matchedCount = 0
+    let visibleCount = 0
+    let expandedCount = 0
+    let mapGetCount = 0
+
+    try {
+      const result = searchSceneTree(projection.nodes, 'match')
+      matchedCount = result.matchedKeys.size
+      visibleCount = result.visibleKeys.size
+      expandedCount = result.expandedKeys.size
+      mapGetCount = mapGetSpy.mock.calls.length
+    } finally {
+      mapGetSpy.mockRestore()
+    }
+
+    expect(matchedCount).toBe(nodeCount)
+    expect(visibleCount).toBe(nodeCount + 1)
+    expect(expandedCount).toBe(nodeCount)
+    expect(mapGetCount).toBeLessThanOrEqual(nodeCount * 3)
+  })
+
+  it('normalizes duplicate labels and search text independently of a Turkish default locale', () => {
+    const latinUpperI = new Group()
+    latinUpperI.name = 'I'
+    const dotlessLowerI = new Group()
+    dotlessLowerI.name = 'ı'
+    const searchableRoot = new Group()
+    searchableRoot.name = 'INDIGO'
+    const originalToLocaleLowerCase = String.prototype.toLocaleLowerCase
+    const localeSpy = vi
+      .spyOn(String.prototype, 'toLocaleLowerCase')
+      .mockImplementation(function (
+        this: string,
+        locales?: Intl.LocalesArgument,
+      ): string {
+        return originalToLocaleLowerCase.call(this, locales ?? 'tr')
+      })
+    let labels: string[] = []
+    let searchableText = ''
+    let matchedKeys = new Set<string>()
+
+    try {
+      const projection = projectSceneTree([
+        createModel('latin-i', latinUpperI, { instanceOrdinal: 1 }),
+        createModel('dotless-i', dotlessLowerI, { instanceOrdinal: 2 }),
+        createModel('searchable', searchableRoot),
+      ])
+      labels =
+        projection.nodes[0]?.children.map((node) => node.label) ?? []
+      searchableText =
+        projection.nodes[0]?.children[2]?.searchableText ?? ''
+      matchedKeys = searchSceneTree(projection.nodes, 'indigo').matchedKeys
+    } finally {
+      localeSpy.mockRestore()
+    }
+
+    expect(labels).toEqual(['I', 'ı', 'INDIGO'])
+    expect(searchableText).toContain('indigo')
+    expect(matchedKeys).toEqual(new Set([searchableRoot.uuid]))
   })
 
   it('uses the regular tree below the 3,000-object boundary', () => {

@@ -18,6 +18,7 @@ import type {
   ModelSummaryDto,
   ObjectUuid,
   QueueItemId,
+  SceneTreeNodeDto,
   SelectedObjectDto,
 } from '@/types/editor'
 import type { UserDataValidationIssue } from '@/types/errors'
@@ -129,6 +130,47 @@ function containsThreeReference(value: unknown): boolean {
   return false
 }
 
+function createSceneTreeNode(key: string, label: string): SceneTreeNodeDto {
+  return {
+    key,
+    kind: 'object',
+    label,
+    objectType: 'Object3D',
+    userDataKeyCount: 0,
+    hasUserData: false,
+    isModelRoot: false,
+    isDirtyModel: false,
+    searchableText: label.toLowerCase(),
+    children: [],
+  }
+}
+
+function createDeepSceneTree(depth: number): SceneTreeNodeDto[] {
+  const root = createSceneTreeNode('node-0', 'Node 0')
+  let parent = root
+
+  for (let index = 1; index < depth; index += 1) {
+    const child = createSceneTreeNode(`node-${index}`, `Node ${index}`)
+    child.parentKey = parent.key
+    parent.children.push(child)
+    parent = child
+  }
+
+  return [root]
+}
+
+function getDeepestSceneTreeNode(
+  nodes: readonly SceneTreeNodeDto[],
+): SceneTreeNodeDto | undefined {
+  let current = nodes[0]
+
+  while (current?.children[0] !== undefined) {
+    current = current.children[0]
+  }
+
+  return current
+}
+
 describe('editor DTO store', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -214,6 +256,85 @@ describe('editor DTO store', () => {
     expect(store.userDataJsonText).toBe('')
     expect(store.validationIssues).toEqual([])
     expect(store.hasDraftChanges).toBe(false)
+  })
+
+  it('deep-clones baseline and draft JSON without retaining shared nested references', () => {
+    const store = useEditorStore()
+    const sharedNested = {
+      entries: [
+        {
+          name: 'original',
+          tags: ['first'],
+        },
+      ],
+    }
+    const baseline = { nested: sharedNested }
+    const draft = { nested: sharedNested }
+
+    store.setDraftState({
+      baseline,
+      draft,
+      jsonText: '{"nested":{"entries":[{"name":"original"}]}}',
+      editorMode: 'form',
+      dirty: true,
+      validationIssues: [],
+    })
+
+    sharedNested.entries[0]!.name = 'mutated outside'
+    sharedNested.entries[0]!.tags.push('outside')
+
+    expect(store.userDataBaseline).toEqual({
+      nested: {
+        entries: [
+          {
+            name: 'original',
+            tags: ['first'],
+          },
+        ],
+      },
+    })
+    expect(store.userDataDraft).toEqual(store.userDataBaseline)
+    expect(store.userDataBaseline?.nested).not.toBe(
+      store.userDataDraft?.nested,
+    )
+    expect(store.userDataBaseline?.nested).not.toBe(sharedNested)
+  })
+
+  it('deep-clones structured draft updates', () => {
+    const store = useEditorStore()
+    const structuredDraft = {
+      nested: {
+        values: ['before'],
+      },
+    }
+
+    store.setStructuredDraft(structuredDraft, true)
+    structuredDraft.nested.values[0] = 'after'
+
+    expect(store.userDataDraft).toEqual({
+      nested: {
+        values: ['before'],
+      },
+    })
+    expect(store.userDataDraft?.nested).not.toBe(structuredDraft.nested)
+  })
+
+  it('deep-clones a 5,000-level scene DTO tree without recursive stack growth', () => {
+    const store = useEditorStore()
+    const sourceTree = createDeepSceneTree(5_000)
+    const sourceRoot = sourceTree[0]
+    const sourceLeaf = getDeepestSceneTreeNode(sourceTree)
+
+    store.setSceneTree(sourceTree)
+
+    sourceRoot!.label = 'mutated root'
+    sourceLeaf!.label = 'mutated leaf'
+    const storedLeaf = getDeepestSceneTreeNode(store.sceneTree)
+
+    expect(store.sceneTree[0]?.label).toBe('Node 0')
+    expect(storedLeaf?.label).toBe('Node 4999')
+    expect(store.sceneTree[0]).not.toBe(sourceRoot)
+    expect(storedLeaf).not.toBe(sourceLeaf)
   })
 
   it('implements every workspace operation-availability matrix row', () => {
