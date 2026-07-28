@@ -41,9 +41,10 @@ function defaultEnvironment(): BrowserDownloadEnvironment {
 }
 
 interface ActiveDownload {
-  readonly anchor: DownloadAnchor
+  anchor?: DownloadAnchor
   readonly url: string
-  released: boolean
+  anchorRemoved: boolean
+  urlRevoked: boolean
 }
 
 export class BrowserDownloadPort implements DownloadPort {
@@ -69,28 +70,30 @@ export class BrowserDownloadPort implements DownloadPort {
       artifact.mimeType,
     )
     const url = this.environment.createObjectURL(blob)
+    const download: ActiveDownload = {
+      url,
+      anchorRemoved: true,
+      urlRevoked: false,
+    }
+    this.active.add(download)
+
     let anchor: DownloadAnchor
     try {
       anchor = this.environment.createAnchor()
+      download.anchor = anchor
+      download.anchorRemoved = false
     } catch (error: unknown) {
       runCleanupActions(
         [
           () => {
             throw error
           },
-          () => this.environment.revokeObjectURL(url),
+          () => this.release(download),
         ],
         'Download setup and cleanup both failed.',
       )
       throw error
     }
-
-    const download: ActiveDownload = {
-      anchor,
-      url,
-      released: false,
-    }
-    this.active.add(download)
 
     try {
       anchor.href = url
@@ -114,9 +117,6 @@ export class BrowserDownloadPort implements DownloadPort {
   }
 
   dispose(): void {
-    if (this.disposed) {
-      return
-    }
     this.disposed = true
 
     runCleanupActions(
@@ -128,18 +128,34 @@ export class BrowserDownloadPort implements DownloadPort {
   }
 
   private release(download: ActiveDownload): void {
-    if (download.released) {
+    if (download.anchorRemoved && download.urlRevoked) {
+      this.active.delete(download)
       return
     }
-    download.released = true
-    this.active.delete(download)
 
-    runCleanupActions(
-      [
-        () => download.anchor.remove(),
-        () => this.environment.revokeObjectURL(download.url),
-      ],
-      'Download artifact cleanup failed.',
-    )
+    const cleanupActions: Array<() => void> = []
+    if (!download.anchorRemoved && download.anchor !== undefined) {
+      cleanupActions.push(() => {
+        download.anchor?.remove()
+        download.anchorRemoved = true
+      })
+    }
+    if (!download.urlRevoked) {
+      cleanupActions.push(() => {
+        this.environment.revokeObjectURL(download.url)
+        download.urlRevoked = true
+      })
+    }
+
+    try {
+      runCleanupActions(
+        cleanupActions,
+        'Download artifact cleanup failed.',
+      )
+    } finally {
+      if (download.anchorRemoved && download.urlRevoked) {
+        this.active.delete(download)
+      }
+    }
   }
 }
