@@ -10,6 +10,7 @@ import { ResourceBundleRegistry } from '@/services/import/ResourceBundleRegistry
 import type {
   BatchId,
   ResourceBundleId,
+  ResourceFileId,
 } from '@/types/editor'
 import {
   getVirtualFilePath,
@@ -182,6 +183,140 @@ describe('ResourceBundle dependency resolution', () => {
     )
   })
 
+  it('snapshots a stateful resource capability exactly once and cannot promote a dependency', () => {
+    const mainResourceFileId =
+      `${bundleId}:resource-file:0` as ResourceFileId
+    const dependencyResourceFileId =
+      `${bundleId}:resource-file:1` as ResourceFileId
+    const resourceFileIds = [
+      mainResourceFileId,
+      dependencyResourceFileId,
+    ]
+    const files = [
+      createFile('model.gltf'),
+      createFile('mesh.bin'),
+    ]
+    const fileReader: ResourceFileReader = {
+      readAsArrayBuffer: (file) => file.arrayBuffer(),
+      readAsText: (file) => file.text(),
+    }
+    const bundle = createResourceBundle({
+      batchId,
+      bundleId,
+      files,
+      fileReader,
+      objectUrls: {
+        createObjectURL: () => 'blob:attempt/1',
+        revokeObjectURL: () => undefined,
+      },
+      resourceFileIdFactory: () => resourceFileIds.shift()!,
+    })
+    const mainFile = bundle.listMainFiles()[0]!
+    let resourceFileIdReads = 0
+    const statefulDescriptor = {
+      ...mainFile,
+      get resourceFileId() {
+        resourceFileIdReads += 1
+        return resourceFileIdReads === 1
+          ? dependencyResourceFileId
+          : mainResourceFileId
+      },
+    }
+
+    expect(() => bundle.createAttempt(statefulDescriptor)).toThrow(
+      /does not belong/i,
+    )
+    expect(resourceFileIdReads).toBe(1)
+  })
+
+  it('rejects a predictable forged resource capability', () => {
+    const { bundle } = createHarness([createFile('model.gltf')])
+    const mainFile = bundle.listMainFiles()[0]!
+    const forgedDescriptor = {
+      ...mainFile,
+      resourceFileId:
+        `${bundle.bundleId}:resource-file:0` as ResourceFileId,
+    }
+
+    expect(() => bundle.createAttempt(forgedDescriptor)).toThrow(
+      /does not belong/i,
+    )
+  })
+
+  it('rejects stale descriptors across rebuilt and distinct bundles', () => {
+    const fileReader: ResourceFileReader = {
+      readAsArrayBuffer: (file) => file.arrayBuffer(),
+      readAsText: (file) => file.text(),
+    }
+    const objectUrls: ObjectUrlPort = {
+      createObjectURL: () => 'blob:attempt/1',
+      revokeObjectURL: () => undefined,
+    }
+    const firstBundle = createResourceBundle({
+      batchId,
+      bundleId,
+      files: [createFile('first.gltf')],
+      fileReader,
+      objectUrls,
+    })
+    const staleDescriptor = firstBundle.listMainFiles()[0]!
+
+    firstBundle.release()
+
+    const rebuiltBundle = createResourceBundle({
+      batchId,
+      bundleId,
+      files: [createFile('rebuilt.gltf')],
+      fileReader,
+      objectUrls,
+    })
+    const distinctBundle = createResourceBundle({
+      batchId,
+      bundleId: 'bundle-2' as ResourceBundleId,
+      files: [createFile('distinct.gltf')],
+      fileReader,
+      objectUrls,
+    })
+
+    expect(() => rebuiltBundle.createAttempt(staleDescriptor)).toThrow(
+      /does not belong/i,
+    )
+    expect(() => distinctBundle.createAttempt(staleDescriptor)).toThrow(
+      /does not belong/i,
+    )
+  })
+
+  it('regenerates colliding resource capabilities within a bundle', () => {
+    const collidingId = 'capability-collision' as ResourceFileId
+    const uniqueId = 'capability-unique' as ResourceFileId
+    const resourceFileIdFactory = vi.fn()
+      .mockReturnValueOnce(collidingId)
+      .mockReturnValueOnce(collidingId)
+      .mockReturnValueOnce(uniqueId)
+    const bundle = createResourceBundle({
+      batchId,
+      bundleId,
+      files: [
+        createFile('first.glb'),
+        createFile('second.gltf'),
+      ],
+      fileReader: {
+        readAsArrayBuffer: (file) => file.arrayBuffer(),
+        readAsText: (file) => file.text(),
+      },
+      objectUrls: {
+        createObjectURL: () => 'blob:attempt/1',
+        revokeObjectURL: () => undefined,
+      },
+      resourceFileIdFactory,
+    })
+
+    expect(
+      bundle.listMainFiles().map((file) => file.resourceFileId),
+    ).toEqual([collidingId, uniqueId])
+    expect(resourceFileIdFactory).toHaveBeenCalledTimes(3)
+  })
+
   it('reads the main file through the injected reader', async () => {
     const main = createFile('model.gltf', {
       contents: '{"asset":{"version":"2.0"}}',
@@ -303,6 +438,63 @@ describe('ResourceBundle dependency resolution', () => {
     ])
   })
 
+  it('uses prebuilt path indexes without revisiting unrelated files during resolution', () => {
+    const files = [
+      createFile('model.gltf', {
+        virtualPath: 'drop/models/model.gltf',
+      }),
+      createFile('Target.BIN', {
+        virtualPath: 'drop/models/Target.BIN',
+      }),
+      ...Array.from({ length: 32 }, (_, index) =>
+        createFile(`dependency-${index}.bin`, {
+          virtualPath: `drop/bulk/dependency-${index}.bin`,
+        }),
+      ),
+    ]
+    const { bundle } = createHarness(files)
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+    const originalLowerCase = String.prototype.toLowerCase
+    const originalLocaleLowerCase =
+      String.prototype.toLocaleLowerCase
+    let unrelatedPathVisits = 0
+    const lowerCaseSpy = vi.spyOn(
+      String.prototype,
+      'toLowerCase',
+    ).mockImplementation(function (this: string) {
+      const value = String(this)
+      if (value.startsWith('drop/bulk/')) {
+        unrelatedPathVisits += 1
+      }
+
+      return originalLowerCase.call(value)
+    })
+    const localeLowerCaseSpy = vi.spyOn(
+      String.prototype,
+      'toLocaleLowerCase',
+    ).mockImplementation(function (
+      this: string,
+      locales?: string | string[],
+    ) {
+      const value = String(this)
+      if (value.startsWith('drop/bulk/')) {
+        unrelatedPathVisits += 1
+      }
+
+      return locales === undefined
+        ? originalLocaleLowerCase.call(value)
+        : originalLocaleLowerCase.call(value, locales)
+    })
+
+    try {
+      expect(attempt.resolve('target.bin')).toBe('blob:attempt/1')
+      expect(unrelatedPathVisits).toBe(0)
+    } finally {
+      lowerCaseSpy.mockRestore()
+      localeLowerCaseSpy.mockRestore()
+    }
+  })
+
   it('blocks an ambiguous case-insensitive relative match', () => {
     const files = [
       createFile('model.gltf', {
@@ -389,6 +581,11 @@ describe('ResourceBundle dependency resolution', () => {
     'http%3A%2F%2Fexample.test%2Fmap.png',
     '%2F%2Fexample.test%2Fmap.png',
     String.raw`\\example.test\map.png`,
+    'http%253A%252F%252Fexample.test%252Fmap.png',
+    'blob%253Aexternal%252Fmap.png',
+    '%252F%252Fexample.test%252Fmap.png',
+    '%255C%255Cexample.test%255Cmap.png',
+    '%20%20%2F%2Fexample.test%2Fmap.png',
   ])(
     'blocks normalized remote dependency %s before basename fallback',
     (requestUrl) => {
