@@ -137,8 +137,12 @@ class TestControls implements ControlsPort {
 class RenderScheduler {
   private nextId = 1
   private readonly callbacks = new Map<number, FrameRequestCallback>()
+  scheduleError: unknown
 
   readonly schedule = (callback: FrameRequestCallback): number => {
+    if (this.scheduleError !== undefined) {
+      throw this.scheduleError
+    }
     const id = this.nextId
     this.nextId += 1
     this.callbacks.set(id, callback)
@@ -176,9 +180,19 @@ function oneGeometryResource(): {
   }
 }
 
+function captureThrown(action: () => void): unknown {
+  try {
+    action()
+  } catch (error: unknown) {
+    return error
+  }
+  return undefined
+}
+
 function mountedEngine(options?: {
   devicePixelRatio?: number
   raycaster?: RaycasterPort
+  diagnosticReporter?: (error: unknown) => void
 }): {
   engine: EditorEngine
   renderer: TestRenderer
@@ -199,6 +213,7 @@ function mountedEngine(options?: {
     devicePixelRatio: () => options?.devicePixelRatio ?? 1,
     scheduleRender: scheduler.schedule,
     cancelRender: scheduler.cancel,
+    diagnosticReporter: options?.diagnosticReporter,
   })
 
   engine.mount(container)
@@ -352,10 +367,15 @@ describe('EditorEngine scene ownership and indexes', () => {
   })
 
   it('isolates event listeners from each other and committed mutations', () => {
-    const { engine } = mountedEngine()
+    const listenerError = new Error('listener failed')
+    const reporterError = new Error('reporter failed')
+    const diagnosticReporter = vi.fn(() => {
+      throw reporterError
+    })
+    const { engine } = mountedEngine({ diagnosticReporter })
     const received: EngineEvent[] = []
     engine.subscribe(() => {
-      throw new Error('listener failed')
+      throw listenerError
     })
     engine.subscribe((event) => received.push(event))
     const root = new THREE.Group()
@@ -376,6 +396,244 @@ describe('EditorEngine scene ownership and indexes', () => {
     expect(received).toEqual([
       { type: 'model-added', modelId: returnedModelId },
     ])
+    expect(diagnosticReporter).toHaveBeenCalledWith(listenerError)
+    engine.dispose()
+  })
+
+  it('reports render scheduling failures after register and remove commits', () => {
+    const diagnostics: unknown[] = []
+    const { engine, scheduler } = mountedEngine({
+      diagnosticReporter: (error) => diagnostics.push(error),
+    })
+    const tracked = oneGeometryResource()
+    const root = new THREE.Group()
+    const registerScheduleError = new Error(
+      'register render scheduling failed',
+    )
+    scheduler.scheduleError = registerScheduleError
+
+    let modelId: ModelId | undefined
+    expect(() => {
+      modelId = engine.registerModel(
+        importedModel(root, 'scheduled.glb', tracked.resources),
+      )
+    }).not.toThrow()
+    expect(modelId).toBeDefined()
+    expect(engine.getModel(modelId!)).toBeDefined()
+    expect(root.parent?.name).toBe(MODEL_ROOT_LAYER_NAME)
+    expect(tracked.dispose).not.toHaveBeenCalled()
+    expect(diagnostics).toEqual([registerScheduleError])
+
+    const removeScheduleError = new Error(
+      'remove render scheduling failed',
+    )
+    scheduler.scheduleError = removeScheduleError
+    expect(() => engine.removeModel(modelId!)).not.toThrow()
+    expect(engine.getModel(modelId!)).toBeUndefined()
+    expect(root.parent).toBeNull()
+    expect(tracked.dispose).toHaveBeenCalledTimes(1)
+    expect(diagnostics).toEqual([
+      registerScheduleError,
+      removeScheduleError,
+    ])
+
+    expect(() => engine.dispose()).not.toThrow()
+    expect(tracked.dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    'same-root',
+    'owned-descendant',
+    'overlapping-root',
+  ] as const)(
+    'rejects %s model identity overlap before editor mutation',
+    (overlapKind) => {
+      const { engine } = mountedEngine()
+      const firstRoot = new THREE.Group()
+      const firstChild = new THREE.Group()
+      firstRoot.add(firstChild)
+      const firstId = engine.registerModel(
+        importedModel(firstRoot, 'first-owned.glb'),
+      )
+      const candidate =
+        overlapKind === 'same-root'
+          ? firstRoot
+          : overlapKind === 'owned-descendant'
+            ? firstChild
+            : new THREE.Group()
+      if (overlapKind === 'overlapping-root') {
+        candidate.children.push(firstChild)
+      }
+      const candidateParent = candidate.parent
+      const firstRootParent = firstRoot.parent
+      const firstChildParent = firstChild.parent
+      const tracked = oneGeometryResource()
+      const iterateResources = vi.spyOn(
+        tracked.resources.geometries,
+        Symbol.iterator,
+      )
+
+      const thrown = captureThrown(() => {
+        engine.registerModel(
+          importedModel(
+            candidate,
+            `${overlapKind}.glb`,
+            tracked.resources,
+          ),
+        )
+      })
+
+      expect(thrown).toBeInstanceOf(Error)
+      expect((thrown as Error).message).toMatch(
+        /already owned|identity overlap/i,
+      )
+      expect(iterateResources).not.toHaveBeenCalled()
+      expect(engine.listModelIds()).toEqual([firstId])
+      expect(engine.getOwningModelId(firstRoot.uuid as ObjectUuid)).toBe(
+        firstId,
+      )
+      expect(
+        engine.getOwningModelId(firstChild.uuid as ObjectUuid),
+      ).toBe(firstId)
+      expect(candidate.parent).toBe(candidateParent)
+      expect(firstRoot.parent).toBe(firstRootParent)
+      expect(firstChild.parent).toBe(firstChildParent)
+
+      disposeCollectedModelResources(tracked.resources)
+      expect(tracked.dispose).toHaveBeenCalledTimes(1)
+      engine.dispose()
+      expect(tracked.dispose).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it.each(['duplicate', 'cycle'] as const)(
+    'rejects an internal %s object identity before UUID or lease changes',
+    (graphKind) => {
+      const { engine } = mountedEngine()
+      const root = new THREE.Group()
+      const child = new THREE.Group()
+      root.add(child)
+      if (graphKind === 'duplicate') {
+        root.children.push(child)
+      } else {
+        child.children.push(root)
+      }
+      const originalRootUuid = root.uuid
+      const originalChildUuid = child.uuid
+      const tracked = oneGeometryResource()
+      const iterateResources = vi.spyOn(
+        tracked.resources.geometries,
+        Symbol.iterator,
+      )
+
+      const thrown = captureThrown(() => {
+        engine.registerModel(
+          importedModel(root, `${graphKind}.glb`, tracked.resources),
+        )
+      })
+
+      expect(thrown).toBeInstanceOf(Error)
+      expect((thrown as Error).message).toMatch(
+        /duplicate|cycle|repeated object identity/i,
+      )
+      expect(iterateResources).not.toHaveBeenCalled()
+      expect(root.uuid).toBe(originalRootUuid)
+      expect(child.uuid).toBe(originalChildUuid)
+      expect(root.parent).toBeNull()
+      expect(engine.listModelIds()).toEqual([])
+
+      disposeCollectedModelResources(tracked.resources)
+      expect(tracked.dispose).toHaveBeenCalledTimes(1)
+      engine.dispose()
+      expect(tracked.dispose).toHaveBeenCalledTimes(1)
+    },
+  )
+
+  it('releases object identity ownership when a model is removed', () => {
+    const { engine } = mountedEngine()
+    const root = new THREE.Group()
+    const firstId = engine.registerModel(importedModel(root, 'first.glb'))
+
+    engine.removeModel(firstId)
+    let secondId: ModelId | undefined
+    expect(() => {
+      secondId = engine.registerModel(importedModel(root, 'second.glb'))
+    }).not.toThrow()
+
+    expect(secondId).toBeDefined()
+    expect(secondId).not.toBe(firstId)
+    expect(engine.getOwningModelId(root.uuid as ObjectUuid)).toBe(secondId)
+    engine.dispose()
+  })
+
+  it('registers and removes a 10k-deep model graph without recursion', () => {
+    const { engine } = mountedEngine()
+    const root = new THREE.Group()
+    let parent = root
+    for (let index = 0; index < 10_000; index += 1) {
+      const child = new THREE.Group()
+      parent.children.push(child)
+      child.parent = parent
+      parent = child
+    }
+
+    let modelId: ModelId | undefined
+    expect(() => {
+      modelId = engine.registerModel(importedModel(root, 'deep.glb'))
+    }).not.toThrow()
+    expect(modelId).toBeDefined()
+    expect(engine.listModelIds()).toEqual([modelId])
+
+    expect(() => engine.removeModel(modelId!)).not.toThrow()
+    expect(root.parent).toBeNull()
+    expect(engine.listModelIds()).toEqual([])
+    engine.dispose()
+  })
+
+  it('returns detached ModelView snapshots without resource leases', () => {
+    const { engine } = mountedEngine()
+    const root = new THREE.Group()
+    const clip = new THREE.AnimationClip('idle', 1, [])
+    const model = importedModel(root, 'view.glb')
+    model.animations = [clip]
+    model.statistics = {
+      ...model.statistics,
+      nodeCount: 4,
+      meshCount: 2,
+    }
+    model.warnings = [
+      {
+        code: 'VIEW_WARNING',
+        message: 'original warning',
+        resourcePath: 'textures/original.png',
+      },
+    ]
+    const modelId = engine.registerModel(model)
+
+    const firstView = engine.getModel(modelId)
+    const secondView = engine.getModel(modelId)
+    const listedView = engine.listModels()[0]
+    expect(firstView).toBeDefined()
+    expect(firstView).not.toBe(secondView)
+    expect(listedView).not.toBe(firstView)
+    expect('resourceLease' in (firstView as object)).toBe(false)
+    expect(firstView?.root).toBe(root)
+    expect(firstView?.source).not.toBe(model.source)
+    expect(firstView?.statistics).not.toBe(model.statistics)
+    expect(firstView?.animations).not.toBe(model.animations)
+    expect(firstView?.warnings).not.toBe(model.warnings)
+    expect(firstView?.warnings[0]).not.toBe(model.warnings[0])
+
+    firstView!.source.fileName = 'mutated.glb'
+    firstView!.statistics.nodeCount = 999
+    firstView!.animations.length = 0
+    firstView!.warnings[0]!.message = 'mutated warning'
+    const freshView = engine.getModel(modelId)
+    expect(freshView?.source.fileName).toBe('view.glb')
+    expect(freshView?.statistics.nodeCount).toBe(4)
+    expect(freshView?.animations).toEqual([clip])
+    expect(freshView?.warnings[0]?.message).toBe('original warning')
+
     engine.dispose()
   })
 
@@ -577,11 +835,13 @@ describe('EditorEngine scene ownership and indexes', () => {
     const secondRoot = new THREE.Group()
     const first = oneGeometryResource()
     const second = oneGeometryResource()
+    const firstError = new Error('first model cleanup failed')
+    const secondError = new Error('second model cleanup failed')
     first.dispose.mockImplementation(() => {
-      throw new Error('first model cleanup failed')
+      throw firstError
     })
     second.dispose.mockImplementation(() => {
-      throw new Error('second model cleanup failed')
+      throw secondError
     })
     const firstId = engine.registerModel(
       importedModel(firstRoot, 'first-error.glb', first.resources),
@@ -590,9 +850,12 @@ describe('EditorEngine scene ownership and indexes', () => {
       importedModel(secondRoot, 'second-error.glb', second.resources),
     )
 
-    expect(() => engine.clearModels()).toThrow(
-      'first model cleanup failed',
-    )
+    const thrown = captureThrown(() => engine.clearModels())
+    expect(thrown).toBeInstanceOf(AggregateError)
+    expect((thrown as AggregateError).errors).toEqual([
+      firstError,
+      secondError,
+    ])
     expect(engine.listModelIds()).toEqual([])
     expect(engine.getObject(firstRoot.uuid as ObjectUuid)).toBeUndefined()
     expect(engine.getObject(secondRoot.uuid as ObjectUuid)).toBeUndefined()
@@ -813,11 +1076,13 @@ describe('EditorEngine viewport lifecycle', () => {
     const secondRoot = new THREE.Group()
     const first = oneGeometryResource()
     const second = oneGeometryResource()
+    const firstModelError = new Error('first model disposal failed')
+    const secondModelError = new Error('second model disposal failed')
     first.dispose.mockImplementation(() => {
-      throw new Error('first model disposal failed')
+      throw firstModelError
     })
     second.dispose.mockImplementation(() => {
-      throw new Error('second model disposal failed')
+      throw secondModelError
     })
     engine.registerModel(
       importedModel(firstRoot, 'dispose-first.glb', first.resources),
@@ -833,22 +1098,37 @@ describe('EditorEngine viewport lifecycle', () => {
       | THREE.LineSegments<THREE.BufferGeometry, THREE.Material>
       | undefined
     expect(helper).toBeDefined()
+    const helperGeometryError = new Error('helper disposal failed')
+    const helperMaterialError = new Error(
+      'helper material disposal failed',
+    )
     const disposeHelperGeometry = vi
       .spyOn(helper!.geometry, 'dispose')
       .mockImplementation(() => {
-        throw new Error('helper disposal failed')
+        throw helperGeometryError
       })
     const disposeHelperMaterial = vi
       .spyOn(helper!.material, 'dispose')
       .mockImplementation(() => {
-        throw new Error('helper material disposal failed')
+        throw helperMaterialError
       })
-    controls.disposeError = new Error('controls disposal failed')
-    renderer.disposeError = new Error('renderer disposal failed')
+    const controlsError = new Error('controls disposal failed')
+    const rendererError = new Error('renderer disposal failed')
+    controls.disposeError = controlsError
+    renderer.disposeError = rendererError
     const received: EngineEvent[] = []
     engine.subscribe((event) => received.push(event))
 
-    expect(() => engine.dispose()).toThrow('helper disposal failed')
+    const thrown = captureThrown(() => engine.dispose())
+    expect(thrown).toBeInstanceOf(AggregateError)
+    expect((thrown as AggregateError).errors).toEqual([
+      helperGeometryError,
+      helperMaterialError,
+      firstModelError,
+      secondModelError,
+      controlsError,
+      rendererError,
+    ])
     expect(engine.listModelIds()).toEqual([])
     expect(engine.getObject(firstRoot.uuid as ObjectUuid)).toBeUndefined()
     expect(engine.getObject(secondRoot.uuid as ObjectUuid)).toBeUndefined()
