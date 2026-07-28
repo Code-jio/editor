@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import {
   cloneModelRootForExport,
+  ExportGenerationError,
   GlbExportService,
 } from '@/services/export/GlbExportService'
 import type {
@@ -152,16 +153,21 @@ describe('GLB userData export round-trip', () => {
     expect(assertTokenCurrent).toHaveBeenNthCalledWith(2, token)
 
     const json = parseGlbJson(artifact.data)
+    const rootNode = json.nodes?.find((node) => node.name === 'MachineRoot')
     const childNode = json.nodes?.find((node) => node.name === 'HiddenPart')
+    expect(rootNode?.extras).toEqual(root.userData)
     expect(childNode?.extras).toEqual(hiddenChild.userData)
     expect(childNode?.extensions).toBeUndefined()
-    expect(json.extensionsUsed).not.toContain('EXT_editor_private')
+    expect(json.extensionsUsed ?? []).not.toContain('EXT_editor_private')
 
     const reloaded = await reloadGlb(artifact.data)
     const reloadedRoot = reloaded.getObjectByName('MachineRoot')
     const reloadedChild = reloaded.getObjectByName('HiddenPart')
-    expect(reloadedRoot?.userData).toEqual(root.userData)
-    expect(reloadedChild?.userData).toEqual(hiddenChild.userData)
+    // GLTFLoader records the glTF node name in userData.name before assigning
+    // extras. Raw extras above prove exact serialization; these assertions
+    // prove every authored field survives the production loader round-trip.
+    expect(reloadedRoot?.userData).toMatchObject(root.userData)
+    expect(reloadedChild?.userData).toMatchObject(hiddenChild.userData)
     expect(reloadedChild).toBeDefined()
     expect(reloaded.getObjectByName(editorHelper.name)).toBeUndefined()
 
@@ -206,10 +212,8 @@ describe('GLB userData export round-trip', () => {
       'FirstRoot',
       'SecondRoot',
     ])
-    expect(reloaded.children.map((child) => child.userData)).toEqual([
-      { order: 1 },
-      { order: 2 },
-    ])
+    expect(reloaded.children[0]?.userData).toMatchObject({ order: 1 })
+    expect(reloaded.children[1]?.userData).toMatchObject({ order: 2 })
   })
 
   it('uses an isolated skeleton-aware clone whose skinned mesh points only at cloned bones', () => {
@@ -262,5 +266,69 @@ describe('GLB userData export round-trip', () => {
     expect(clonedMesh?.skeleton.bones).not.toContain(bone)
     expect(clone.userData).toEqual(root.userData)
     expect(clone.userData).not.toBe(root.userData)
+  })
+
+  it('clones a non-skinned 10k-deep hierarchy without overflowing the stack', () => {
+    const root = new THREE.Group()
+    root.name = 'DeepRoot'
+    let parent = root
+    for (let index = 0; index < 10_000; index += 1) {
+      const child = new THREE.Group()
+      child.name = `Node-${index}`
+      parent.children.push(child)
+      child.parent = parent
+      parent = child
+    }
+
+    let clone: THREE.Object3D | undefined
+    expect(() => {
+      clone = cloneModelRootForExport(root)
+    }).not.toThrow()
+
+    expect(clone).toBeDefined()
+    let depth = 0
+    let current = clone
+    while (current?.children[0] !== undefined) {
+      depth += 1
+      current = current.children[0]
+    }
+    expect(depth).toBe(10_000)
+  })
+
+  it('uses the exact binary export options and classifies exporter failures', async () => {
+    const id = modelId('model-1')
+    const parseError = new Error('exporter failed')
+    const parseAsync = vi.fn(async () => {
+      throw parseError
+    })
+    const service = new GlbExportService(
+      source([modelView(id, new THREE.Group())]),
+      {
+        exporterFactory: () => ({ parseAsync }),
+      },
+    )
+
+    await expect(
+      service.export({
+        scope: { kind: 'model', modelId: id },
+        token,
+      }),
+    ).rejects.toEqual(
+      expect.objectContaining({
+        name: 'ExportGenerationError',
+        code: 'EXPORT_GENERATION_FAILED',
+        cause: parseError,
+      }),
+    )
+    expect(parseAsync).toHaveBeenCalledWith(
+      expect.any(Array),
+      {
+        binary: true,
+        onlyVisible: false,
+        animations: [],
+        includeCustomExtensions: false,
+      },
+    )
+    expect(ExportGenerationError).toBeDefined()
   })
 })
