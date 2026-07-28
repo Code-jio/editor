@@ -41,6 +41,7 @@ function environment(options: {
   click?: () => void
   remove?: () => void
   revokeObjectURL?: (url: string) => void
+  createAnchor?: () => DownloadAnchor
   afterClickTask?: () => Promise<void>
   assertTokenCurrent?: (value: OperationToken) => void
 } = {}): {
@@ -69,7 +70,7 @@ function environment(options: {
       createBlob,
       createObjectURL,
       revokeObjectURL,
-      createAnchor: () => anchor,
+      createAnchor: options.createAnchor ?? (() => anchor),
       afterClickTask: options.afterClickTask ?? (() => Promise.resolve()),
       assertTokenCurrent: options.assertTokenCurrent ?? (() => undefined),
     },
@@ -186,5 +187,71 @@ describe('BrowserDownloadPort', () => {
     )
     expect(fixture.remove).toHaveBeenCalledTimes(1)
     expect(fixture.revokeObjectURL).toHaveBeenCalledTimes(1)
+  })
+
+  it('retries only unfinished cleanup after a partial release failure', async () => {
+    const removeError = new Error('anchor removal failed once')
+    const revokeError = new Error('URL revocation failed once')
+    let removeAttempts = 0
+    let revokeAttempts = 0
+    const fixture = environment({
+      remove: () => {
+        removeAttempts += 1
+        if (removeAttempts === 1) {
+          throw removeError
+        }
+      },
+      revokeObjectURL: () => {
+        revokeAttempts += 1
+        if (revokeAttempts === 1) {
+          throw revokeError
+        }
+      },
+    })
+    const port = new BrowserDownloadPort(fixture.environment)
+
+    await expect(port.download(artifact(), token)).rejects.toEqual(
+      expect.objectContaining({
+        name: 'AggregateError',
+        errors: [removeError, revokeError],
+      }),
+    )
+
+    expect(() => port.dispose()).not.toThrow()
+    port.dispose()
+
+    expect(fixture.remove).toHaveBeenCalledTimes(2)
+    expect(fixture.revokeObjectURL).toHaveBeenCalledTimes(2)
+  })
+
+  it('retains URL ownership when anchor creation and initial revocation fail', async () => {
+    const anchorError = new Error('anchor creation failed')
+    const revokeError = new Error('URL revocation failed once')
+    let revokeAttempts = 0
+    const fixture = environment({
+      createAnchor: () => {
+        throw anchorError
+      },
+      revokeObjectURL: () => {
+        revokeAttempts += 1
+        if (revokeAttempts === 1) {
+          throw revokeError
+        }
+      },
+    })
+    const port = new BrowserDownloadPort(fixture.environment)
+
+    await expect(port.download(artifact(), token)).rejects.toEqual(
+      expect.objectContaining({
+        name: 'AggregateError',
+        errors: [anchorError, revokeError],
+      }),
+    )
+
+    expect(() => port.dispose()).not.toThrow()
+    port.dispose()
+
+    expect(fixture.remove).not.toHaveBeenCalled()
+    expect(fixture.revokeObjectURL).toHaveBeenCalledTimes(2)
   })
 })
