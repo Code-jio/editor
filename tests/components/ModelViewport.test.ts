@@ -1,4 +1,4 @@
-import { mount } from '@vue/test-utils'
+import { flushPromises, mount } from '@vue/test-utils'
 import { nextTick } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -138,6 +138,26 @@ describe('ModelViewport', () => {
 
     expect(port.requestViewportSelection).toHaveBeenCalledOnce()
     expect(port.requestViewportSelection).toHaveBeenCalledWith(312, 147)
+  })
+
+  it('emits rejected selection intents without leaving an unhandled promise', async () => {
+    const failure = Object.freeze({ code: 'CONFIRMATION_FAILED' })
+    const port = viewportPort({
+      requestViewportSelection: vi.fn(() => Promise.reject(failure)),
+    })
+    const wrapper = mount(ModelViewport, {
+      props: {
+        port,
+        hasModels: true,
+      },
+    })
+
+    await wrapper
+      .get('[data-testid="model-viewport-canvas"]')
+      .trigger('click', { clientX: 19, clientY: 31 })
+    await flushPromises()
+
+    expect(wrapper.emitted('selection-error')).toEqual([[failure]])
   })
 
   it('forwards every dropped File in browser order and prevents navigation', async () => {
