@@ -917,4 +917,123 @@ describe('ResourceBundleRegistry', () => {
 
     expect(registry.get(bundle.bundleId)).toBeUndefined()
   })
+
+  it('keeps the final reference retryable until bundle release commits', () => {
+    const { registry, revokeObjectURL } = createRegistry()
+    const result = registry.create([
+      createFile('model.gltf'),
+      createFile('mesh.bin'),
+    ])
+    if (!result.ok) {
+      throw new Error('Expected a supported bundle')
+    }
+    const { bundle } = result
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+    attempt.resolve('mesh.bin')
+    registry.retain(bundle.bundleId, 'queue-1')
+    const originalRelease = bundle.release.bind(bundle)
+    const releaseFailure = new Error('release failed after cleanup')
+    let releaseCalls = 0
+    const release = vi.spyOn(bundle, 'release').mockImplementation(() => {
+      releaseCalls += 1
+      originalRelease()
+      if (releaseCalls === 1) {
+        throw releaseFailure
+      }
+    })
+
+    expect(() => {
+      registry.releaseReference(bundle.bundleId, 'queue-1')
+    }).toThrow(releaseFailure)
+    expect(registry.get(bundle.bundleId)).toBe(bundle)
+    expect(registry.getByBatchId(bundle.batchId)).toBe(bundle)
+
+    expect(() => {
+      registry.releaseReference(bundle.bundleId, 'queue-1')
+    }).not.toThrow()
+    expect(registry.get(bundle.bundleId)).toBeUndefined()
+    expect(registry.getByBatchId(bundle.batchId)).toBeUndefined()
+    expect(release).toHaveBeenCalledTimes(2)
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1)
+  })
+
+  it('commits final release when a real attempt catches URL revoke failure', () => {
+    const { registry, revokeObjectURL } = createRegistry()
+    const result = registry.create([
+      createFile('model.gltf'),
+      createFile('mesh.bin'),
+    ])
+    if (!result.ok) {
+      throw new Error('Expected a supported bundle')
+    }
+    const { bundle } = result
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+    attempt.resolve('mesh.bin')
+    registry.retain(bundle.bundleId, 'queue-1')
+    revokeObjectURL.mockImplementation(() => {
+      throw new Error('browser revoke failed')
+    })
+
+    expect(() => {
+      registry.releaseReference(bundle.bundleId, 'queue-1')
+    }).not.toThrow()
+    expect(registry.get(bundle.bundleId)).toBeUndefined()
+
+    registry.releaseReference(bundle.bundleId, 'queue-1')
+    expect(revokeObjectURL).toHaveBeenCalledTimes(1)
+  })
+
+  it('disposes every entry best-effort and keeps failed ownership retryable', () => {
+    const { registry } = createRegistry()
+    const firstResult = registry.create([createFile('first.glb')])
+    const secondResult = registry.create([createFile('second.glb')])
+    const thirdResult = registry.create([createFile('third.glb')])
+    if (!firstResult.ok || !secondResult.ok || !thirdResult.ok) {
+      throw new Error('Expected supported bundles')
+    }
+    const firstFailure = new Error('first release failed')
+    const secondFailure = new Error('second release failed')
+    let firstMayFail = true
+    let secondMayFail = true
+    const firstRelease = vi
+      .spyOn(firstResult.bundle, 'release')
+      .mockImplementation(() => {
+        if (firstMayFail) {
+          throw firstFailure
+        }
+      })
+    const secondRelease = vi
+      .spyOn(secondResult.bundle, 'release')
+      .mockImplementation(() => {
+        if (secondMayFail) {
+          throw secondFailure
+        }
+      })
+    const thirdRelease = vi.spyOn(thirdResult.bundle, 'release')
+
+    let disposalError: unknown
+    try {
+      registry.dispose()
+    } catch (error) {
+      disposalError = error
+    }
+
+    expect(disposalError).toBeInstanceOf(AggregateError)
+    expect((disposalError as AggregateError).errors).toEqual([
+      firstFailure,
+      secondFailure,
+    ])
+    expect(registry.get(firstResult.bundleId)).toBe(firstResult.bundle)
+    expect(registry.get(secondResult.bundleId)).toBe(secondResult.bundle)
+    expect(registry.get(thirdResult.bundleId)).toBeUndefined()
+    expect(thirdRelease).toHaveBeenCalledTimes(1)
+
+    firstMayFail = false
+    secondMayFail = false
+    expect(() => registry.dispose()).not.toThrow()
+    expect(registry.listBundleIds()).toEqual([])
+    expect(firstRelease).toHaveBeenCalledTimes(2)
+    expect(secondRelease).toHaveBeenCalledTimes(2)
+    expect(thirdRelease).toHaveBeenCalledTimes(1)
+  })
 })

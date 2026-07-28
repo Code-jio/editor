@@ -356,6 +356,90 @@ describe('ModelLoadQueue', () => {
     expect(registry.get(bundle.bundleId)).toBeUndefined()
   })
 
+  it.each([
+    {
+      label: 'a revoked Proxy',
+      createReason() {
+        const revocable = Proxy.revocable({}, {})
+        revocable.revoke()
+        return revocable.proxy
+      },
+    },
+    {
+      label: 'an object whose error fields throw',
+      createReason() {
+        return new Proxy(
+          {},
+          {
+            get(_target, property) {
+              if (property === 'code') {
+                throw new Error('error field access escaped')
+              }
+              return undefined
+            },
+          },
+        )
+      },
+    },
+  ])(
+    'turns $label into a structured failure and continues pumping',
+    async ({ createReason }) => {
+      const { registry, createBundle } = createRegistryHarness()
+      const bundle = createBundle(['hostile.glb', 'next.obj'])
+      const controlled = createControlledExecutor()
+      const queue = createQueue(registry, controlled.executor)
+      const unhandledRejections: unknown[] = []
+      const onUnhandledRejection = (reason: unknown): void => {
+        unhandledRejections.push(reason)
+      }
+      const events: QueueEvent[] = []
+      const result = queue.appendBatch(bundle)
+      queue.subscribe((event) => events.push(event))
+      process.on('unhandledRejection', onUnhandledRejection)
+
+      try {
+        const first = await controlled.waitForCall(0)
+        first.gate.reject(createReason())
+        await first.finished
+        await flushQueueContinuation()
+        await new Promise<void>((resolve) => {
+          setImmediate(resolve)
+        })
+
+        expect(getItem(queue, result.queuedItemIds[0]!)).toMatchObject({
+          status: 'failed',
+          error: {
+            code: 'MODEL_PARSE_FAILED',
+            recoverable: true,
+          },
+        })
+        expect(
+          getItem(queue, result.queuedItemIds[0]!).error?.technicalMessage,
+        ).toEqual(expect.any(String))
+        expect(controlled.calls).toHaveLength(2)
+        expect(controlled.getMaximumConcurrency()).toBe(1)
+
+        controlled.calls[1]!.gate.resolve()
+        await controlled.calls[1]!.finished
+        await flushQueueContinuation()
+
+        expect(queue.getSnapshot().map((item) => item.status)).toEqual([
+          'failed',
+          'succeeded',
+        ])
+        expect(events.at(-1)).toEqual({ type: 'idle' })
+        expect(unhandledRejections).toEqual([])
+      } finally {
+        process.off('unhandledRejection', onUnhandledRejection)
+        for (const call of controlled.calls) {
+          call.gate.resolve()
+        }
+        await flushQueueContinuation()
+        queue.dispose()
+      }
+    },
+  )
+
   it('rolls back a retained reference when bundle identity validation fails', () => {
     const { registry, createBundle } = createRegistryHarness()
     const registeredBundle = createBundle(['registered.glb'])
@@ -496,6 +580,53 @@ describe('ModelLoadQueue', () => {
     await idle
 
     expect(registry.get(bundle.bundleId)).toBeUndefined()
+  })
+
+  it('clears active identity before a terminal listener resets the workspace', async () => {
+    const { registry, createBundle } = createRegistryHarness()
+    const bundle = createBundle(['terminal-reset.glb'])
+    const controlled = createControlledExecutor()
+    const queue = createQueue(registry, controlled.executor)
+    const events: QueueEvent[] = []
+    let resetRequested = false
+
+    queue.subscribe((event) => {
+      events.push(event)
+      if (
+        !resetRequested
+        && event.type === 'item-updated'
+        && queue.getSnapshot()[0]?.status === 'succeeded'
+      ) {
+        resetRequested = true
+        queue.clearForWorkspaceReset(9)
+      }
+    })
+
+    queue.appendBatch(bundle)
+    const call = await controlled.waitForCall(0)
+    call.gate.resolve()
+    await call.finished
+    await flushQueueContinuation()
+    await new Promise<void>((resolve) => {
+      setImmediate(resolve)
+    })
+
+    expect(resetRequested).toBe(true)
+    expect(queue.getSnapshot()).toEqual([])
+    expect(
+      events.filter((event) => event.type === 'idle'),
+    ).toHaveLength(1)
+    expect(registry.get(bundle.bundleId)).toBeUndefined()
+
+    const itemUpdateCount = events.filter(
+      (event) => event.type === 'item-updated',
+    ).length
+    call.context.reportPhase('committing')
+    call.context.reportProgress(0.25)
+    expect(
+      events.filter((event) => event.type === 'item-updated'),
+    ).toHaveLength(itemUpdateCount)
+    expect(queue.getSnapshot()).toEqual([])
   })
 
   it('cancels selected pending items idempotently while leaving the active item alone', async () => {
