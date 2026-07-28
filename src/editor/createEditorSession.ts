@@ -1,6 +1,9 @@
 import { createPinia, type Pinia } from 'pinia'
 
-import { runCleanupActions } from '@/editor/cleanup'
+import {
+  runCleanupActions,
+  type CleanupAction,
+} from '@/editor/cleanup'
 import {
   EditorEngine,
   type EditorEngineOptions,
@@ -26,10 +29,14 @@ import {
   ResourceBundleRegistry,
   type ResourceBundleRegistryOptions,
 } from '@/services/import/ResourceBundleRegistry'
-import { useEditorStore } from '@/stores/editorStore'
+import {
+  useEditorStore,
+  type UserDataDraftState,
+} from '@/stores/editorStore'
 import type {
   ExportScope,
   FeedbackMessage,
+  CollectedModelResources,
   LoadQueueItem,
   LoadQueueItemDto,
   ModelId,
@@ -47,10 +54,21 @@ import type {
   DownloadPort,
 } from '@/types/ports'
 import { projectSceneTree } from '@/utils/sceneTree'
+import {
+  collectModelResources,
+  createCollectedModelResources,
+} from '@/utils/modelStatistics'
 import { userDataCodec } from '@/utils/userDataCodec'
 
 type EditorStore = ReturnType<typeof useEditorStore>
 type DiagnosticReporter = (error: unknown) => void
+
+interface SelectionTransactionSnapshot {
+  readonly uuid: ObjectUuid | null
+  readonly modelId: ModelId | null
+  readonly summary: SelectedObjectDto | null
+  readonly draft: UserDataDraftState
+}
 
 export interface BeforeUnloadPort {
   addEventListener(
@@ -216,29 +234,107 @@ function jsonParseIssue(error: unknown): UserDataValidationIssue {
   }
 }
 
+const cleanedUncommittedResourceSets =
+  new WeakSet<CollectedModelResources>()
+
+function addResourceDifference<T>(
+  source: ReadonlySet<T>,
+  excluded: ReadonlySet<T>,
+  target: Set<T>,
+): void {
+  for (const resource of source) {
+    if (!excluded.has(resource)) {
+      target.add(resource)
+    }
+  }
+}
+
+function disposeUncommittedImportResources(
+  resources: CollectedModelResources,
+  committedModels: readonly ModelView[],
+): void {
+  if (cleanedUncommittedResourceSets.has(resources)) {
+    return
+  }
+  cleanedUncommittedResourceSets.add(resources)
+
+  const committed = createCollectedModelResources()
+  for (const model of committedModels) {
+    collectModelResources(model.root, committed)
+  }
+
+  const disposable = createCollectedModelResources()
+  addResourceDifference(
+    resources.geometries,
+    committed.geometries,
+    disposable.geometries,
+  )
+  addResourceDifference(
+    resources.materials,
+    committed.materials,
+    disposable.materials,
+  )
+  addResourceDifference(
+    resources.textures,
+    committed.textures,
+    disposable.textures,
+  )
+  addResourceDifference(
+    resources.skeletons,
+    committed.skeletons,
+    disposable.skeletons,
+  )
+  disposeCollectedModelResources(disposable)
+}
+
+function safeTechnicalMessage(error: unknown): string {
+  let message =
+    error instanceof Error
+      ? `${error.name}: ${error.message}`
+      : 'Unknown operation failure.'
+  if (error instanceof AggregateError) {
+    const causes = error.errors.map((cause) =>
+      cause instanceof Error
+        ? `${cause.name}: ${cause.message}`
+        : 'Unknown cleanup failure.',
+    )
+    message += ` Causes: ${causes.join('; ')}`
+  }
+  return message.slice(0, 2_000)
+}
+
 export function createEditorSession(
   options: CreateEditorSessionOptions = {},
 ): EditorSession {
   const store = useEditorStore(options.pinia ?? createPinia())
+  const constructionCleanup: CleanupAction[] = [
+    () => store.$dispose(),
+  ]
+
+  try {
   const reportDiagnostic = createSafeDiagnosticReporter(
     options.diagnosticReporter,
   )
   const confirmation = options.confirmation ?? defaultConfirmation
   const download = options.download ?? new BrowserDownloadPort()
+  constructionCleanup.push(() => download.dispose())
   const beforeUnload =
     options.beforeUnload ?? defaultBeforeUnloadPort()
   const registry = new ResourceBundleRegistry(options.registryOptions)
+  constructionCleanup.push(() => registry.dispose())
   const importService = new ModelImportService(options.importOptions)
   const engine = new EditorEngine({
     ...options.engineOptions,
     diagnosticReporter: reportDiagnostic,
   })
+  constructionCleanup.push(() => engine.dispose())
   const operationIdFactory =
     options.operationIdFactory ?? (() => crypto.randomUUID())
 
   let workspaceGeneration = 0
   let exportSequence = 0
   let activeExportOperationId: string | null = null
+  let feedbackSequence = 0
   let disposed = false
   let viewport: HTMLElement | null = null
 
@@ -248,6 +344,100 @@ export function createEditorSession(
     } catch (error: unknown) {
       reportDiagnostic(error)
     }
+  }
+
+  const reportUserFailure = (
+    operation: string,
+    title: string,
+    error: unknown,
+  ): void => {
+    reportDiagnostic(error)
+    const feedback: FeedbackMessage = {
+      id: `operation-error:${operation}:${++feedbackSequence}`,
+      level: 'error',
+      title,
+      detail: safeTechnicalMessage(error),
+      persistent: true,
+    }
+    safeStoreCall(() => {
+      store.addFeedback(feedback)
+    })
+  }
+
+  const captureSelectionSnapshot =
+    (): SelectionTransactionSnapshot => ({
+      uuid: store.selectedUuid,
+      modelId: store.selectedModelId,
+      summary:
+        store.selectedObjectSummary === null
+          ? null
+          : { ...store.selectedObjectSummary },
+      draft: {
+        baseline:
+          store.userDataBaseline === null
+            ? null
+            : userDataCodec.clone(store.userDataBaseline),
+        draft:
+          store.userDataDraft === null
+            ? null
+            : userDataCodec.clone(store.userDataDraft),
+        jsonText: store.userDataJsonText,
+        editorMode: store.userDataEditorMode,
+        dirty: store.userDataDraftDirty,
+        validationIssues: store.validationIssues.map(
+          (issue) => ({ ...issue }),
+        ),
+      },
+    })
+
+  const restoreSelectionSnapshot = (
+    snapshot: SelectionTransactionSnapshot,
+  ): void => {
+    const summary =
+      snapshot.summary === null ? null : { ...snapshot.summary }
+    const baseline =
+      snapshot.draft.baseline === null
+        ? null
+        : userDataCodec.clone(snapshot.draft.baseline)
+    const draft =
+      snapshot.draft.draft === null
+        ? null
+        : userDataCodec.clone(snapshot.draft.draft)
+    const issues = snapshot.draft.validationIssues.map(
+      (issue) => ({ ...issue }),
+    )
+    runCleanupActions(
+      [
+        () => {
+          store.selectedUuid = snapshot.uuid
+        },
+        () => {
+          store.selectedModelId = snapshot.modelId
+        },
+        () => {
+          store.selectedObjectSummary = summary
+        },
+        () => {
+          store.userDataBaseline = baseline
+        },
+        () => {
+          store.userDataDraft = draft
+        },
+        () => {
+          store.userDataJsonText = snapshot.draft.jsonText
+        },
+        () => {
+          store.userDataEditorMode = snapshot.draft.editorMode
+        },
+        () => {
+          store.userDataDraftDirty = snapshot.draft.dirty
+        },
+        () => {
+          store.validationIssues = issues
+        },
+      ],
+      'Selection Store rollback was incomplete.',
+    )
   }
 
   const syncModelsAndTree = (): void => {
@@ -313,39 +503,73 @@ export function createEditorSession(
   const selectCommittedObject = (
     uuid: ObjectUuid | null,
     shouldFrame = false,
-  ): void => {
-    if (uuid === null) {
-      engine.setSelection(null)
-      safeStoreCall(() => {
-        store.clearSelection()
-      })
-      return
-    }
+  ): boolean => {
+    const snapshot = captureSelectionSnapshot()
+    let modelId: ModelId | undefined
+    let selection: SelectedObjectDto | null = null
+    let nextDraft: UserDataDraftState | null = null
 
-    const object = engine.getObject(uuid)
-    const modelId = engine.getOwningModelId(uuid)
-    if (object === undefined || modelId === undefined) {
-      throw new Error(`Unknown editor object UUID: ${uuid}`)
-    }
-
-    engine.setSelection(uuid)
-    safeStoreCall(() => {
-      store.setSelection(toSelectedObject(modelId, object))
-    })
-    const baseline = userDataCodec.normalize(object.userData)
-    safeStoreCall(() => {
-      store.setDraftState({
+    if (uuid !== null) {
+      const object = engine.getObject(uuid)
+      modelId = engine.getOwningModelId(uuid)
+      if (object === undefined || modelId === undefined) {
+        return false
+      }
+      const baseline = userDataCodec.normalize(object.userData)
+      selection = toSelectedObject(modelId, object)
+      nextDraft = {
         baseline,
         draft: userDataCodec.clone(baseline),
         jsonText: JSON.stringify(baseline, null, 2),
         editorMode: 'form',
         dirty: false,
         validationIssues: userDataCodec.validate(object.userData),
-      })
-    })
-    if (shouldFrame) {
+      }
+    }
+
+    try {
+      engine.setSelection(uuid)
+      if (selection === null) {
+        store.clearSelection()
+      } else {
+        store.setSelection(selection)
+        // This line is intentionally unreachable if the selection Store
+        // commit fails; it prevents a target draft being paired with the old
+        // selected UUID.
+        store.setDraftState(nextDraft!)
+      }
+    } catch (error: unknown) {
+      const rollbackErrors: unknown[] = []
+      try {
+        engine.setSelection(snapshot.uuid)
+      } catch (rollbackError: unknown) {
+        rollbackErrors.push(rollbackError)
+      }
+      try {
+        restoreSelectionSnapshot(snapshot)
+      } catch (rollbackError: unknown) {
+        rollbackErrors.push(rollbackError)
+      }
+      const failure =
+        rollbackErrors.length === 0
+          ? error
+          : new AggregateError(
+              [error, ...rollbackErrors],
+              'Selection commit and rollback both failed.',
+              { cause: error },
+            )
+      reportUserFailure(
+        'selection',
+        'Selection could not be changed',
+        failure,
+      )
+      return false
+    }
+
+    if (shouldFrame && modelId !== undefined) {
       engine.frameModel(modelId)
     }
+    return true
   }
 
   const queue = new ModelLoadQueue({
@@ -361,7 +585,10 @@ export function createEditorSession(
         disposed
         || context.workspaceGeneration !== workspaceGeneration
       ) {
-        disposeCollectedModelResources(imported.resources)
+        disposeUncommittedImportResources(
+          imported.resources,
+          engine.listModels(),
+        )
         throw new OperationCancelled()
       }
 
@@ -370,7 +597,20 @@ export function createEditorSession(
       try {
         modelId = engine.registerModel(imported)
       } catch (error: unknown) {
-        disposeCollectedModelResources(imported.resources)
+        runCleanupActions(
+          [
+            () => {
+              throw error
+            },
+            () => {
+              disposeUncommittedImportResources(
+                imported.resources,
+                engine.listModels(),
+              )
+            },
+          ],
+          'Model registration and uncommitted cleanup both failed.',
+        )
         throw error
       }
 
@@ -392,14 +632,17 @@ export function createEditorSession(
       void modelId
     },
   })
+  constructionCleanup.push(() => queue.dispose())
 
   const unsubscribeEngine = engine.subscribe(() => {
     syncModelsAndTree()
   })
+  constructionCleanup.push(unsubscribeEngine)
   const unsubscribeQueue = queue.subscribe(() => {
     syncModelsAndTree()
     syncQueue()
   })
+  constructionCleanup.push(unsubscribeQueue)
 
   const hasBlockingDraftIssue = (): boolean =>
     blockingIssue(store.validationIssues)
@@ -508,16 +751,24 @@ export function createEditorSession(
     if (uuid !== null && engine.getObject(uuid) === undefined) {
       return false
     }
-    if (
-      !(await resolveDraft({
-        kind: 'selection',
-        targetUuid: uuid,
-      }))
-    ) {
-      return false
+    try {
+      if (
+        !(await resolveDraft({
+          kind: 'selection',
+          targetUuid: uuid,
+        }))
+      ) {
+        return false
+      }
+    } catch (error: unknown) {
+      reportUserFailure(
+        'selection-confirmation',
+        'Selection confirmation failed',
+        error,
+      )
+      throw error
     }
-    selectCommittedObject(uuid)
-    return true
+    return selectCommittedObject(uuid)
   }
 
   const executeExport = async (scope: ExportScope): Promise<void> => {
@@ -571,6 +822,15 @@ export function createEditorSession(
       assertTokenCurrent(token)
       engine.markExported(artifact.exportedRevisions)
       syncModelsAndTree()
+    } catch (error: unknown) {
+      if (!(error instanceof OperationCancelled)) {
+        reportUserFailure(
+          'export',
+          'Export failed',
+          error,
+        )
+      }
+      throw error
     } finally {
       if (activeExportOperationId === operationId) {
         activeExportOperationId = null
@@ -620,6 +880,13 @@ export function createEditorSession(
           )
         }
       }
+    } catch (error: unknown) {
+      reportUserFailure(
+        'remove-model',
+        'Model removal failed',
+        error,
+      )
+      throw error
     } finally {
       safeStoreCall(() => {
         store.setOperationFlag('isRemovingModel', false)
@@ -663,6 +930,13 @@ export function createEditorSession(
           store.clearSelection()
         })
       }
+    } catch (error: unknown) {
+      reportUserFailure(
+        'clear-workspace',
+        'Workspace clearing failed',
+        error,
+      )
+      throw error
     } finally {
       safeStoreCall(() => {
         store.setOperationFlag('isClearingWorkspace', false)
@@ -680,7 +954,15 @@ export function createEditorSession(
     event.preventDefault()
     event.returnValue = ''
   }
-  beforeUnload?.addEventListener('beforeunload', beforeUnloadListener)
+  if (beforeUnload !== undefined) {
+    beforeUnload.addEventListener('beforeunload', beforeUnloadListener)
+    constructionCleanup.push(() => {
+      beforeUnload.removeEventListener(
+        'beforeunload',
+        beforeUnloadListener,
+      )
+    })
+  }
 
   safeStoreCall(() => {
     store.setWorkspaceGeneration(workspaceGeneration)
@@ -788,33 +1070,53 @@ export function createEditorSession(
       }
     },
     requestEditorMode: async (mode) => {
-      if (hasBlockingDraftIssue()) {
-        return false
-      }
-      if (
-        !(await resolveDraft({
-          kind: 'switch-editor-mode',
-          targetMode: mode,
-        }))
-      ) {
-        return false
-      }
-      safeStoreCall(() => {
-        store.setDraftState({
-          baseline: store.userDataBaseline,
-          draft: store.userDataDraft,
-          jsonText:
-            store.userDataDraft === null
-              ? ''
-              : JSON.stringify(store.userDataDraft, null, 2),
-          editorMode: mode,
-          dirty: store.userDataDraftDirty,
-          validationIssues: store.validationIssues,
+      try {
+        if (hasBlockingDraftIssue()) {
+          return false
+        }
+        if (
+          !(await resolveDraft({
+            kind: 'switch-editor-mode',
+            targetMode: mode,
+          }))
+        ) {
+          return false
+        }
+        safeStoreCall(() => {
+          store.setDraftState({
+            baseline: store.userDataBaseline,
+            draft: store.userDataDraft,
+            jsonText:
+              store.userDataDraft === null
+                ? ''
+                : JSON.stringify(store.userDataDraft, null, 2),
+            editorMode: mode,
+            dirty: store.userDataDraftDirty,
+            validationIssues: store.validationIssues,
+          })
         })
-      })
-      return true
+        return true
+      } catch (error: unknown) {
+        reportUserFailure(
+          'switch-editor-mode',
+          'Editor mode could not be changed',
+          error,
+        )
+        throw error
+      }
     },
-    applyUserDataDraft,
+    applyUserDataDraft: async () => {
+      try {
+        return await applyUserDataDraft()
+      } catch (error: unknown) {
+        reportUserFailure(
+          'apply-user-data',
+          'Metadata changes could not be applied',
+          error,
+        )
+        throw error
+      }
+    },
     discardUserDataDraft: () => {
       if (store.selectedUuid === null) {
         safeStoreCall(() => {
@@ -897,5 +1199,17 @@ export function createEditorSession(
         'EditorSession disposal was incomplete.',
       )
     },
+  }
+  } catch (error: unknown) {
+    runCleanupActions(
+      [
+        () => {
+          throw error
+        },
+        ...[...constructionCleanup].reverse(),
+      ],
+      'EditorSession construction and cleanup both failed.',
+    )
+    throw error
   }
 }
