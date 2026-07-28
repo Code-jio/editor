@@ -323,6 +323,52 @@ describe('ModelLoadQueue', () => {
     expect(registry.get(bundle.bundleId)).toBeUndefined()
   })
 
+  it('treats a null rejection reason as a structured retryable failure', async () => {
+    const { registry, createBundle } = createRegistryHarness()
+    const bundle = createBundle(['null-rejection.glb'])
+    const controlled = createControlledExecutor()
+    const queue = createQueue(registry, controlled.executor)
+    const result = queue.appendBatch(bundle)
+    const call = await controlled.waitForCall(0)
+    const idle = waitForIdle(queue)
+
+    call.gate.reject(null)
+    await idle
+
+    expect(getItem(queue, result.queuedItemIds[0]!)).toMatchObject({
+      status: 'failed',
+      error: {
+        code: 'MODEL_PARSE_FAILED',
+        technicalMessage: 'null',
+        recoverable: true,
+      },
+    })
+    expect(registry.get(bundle.bundleId)).toBe(bundle)
+
+    queue.remove(result.queuedItemIds[0]!)
+    expect(registry.get(bundle.bundleId)).toBeUndefined()
+  })
+
+  it('rolls back a retained reference when bundle identity validation fails', () => {
+    const { registry, createBundle } = createRegistryHarness()
+    const registeredBundle = createBundle(['registered.glb'])
+    const controlled = createControlledExecutor()
+    const queue = createQueue(registry, controlled.executor)
+    const mismatchedBundle: ResourceBundle = {
+      batchId: registeredBundle.batchId,
+      bundleId: registeredBundle.bundleId,
+      listMainFiles: () => registeredBundle.listMainFiles(),
+      createAttempt: vi.fn(),
+      release: vi.fn(),
+    }
+
+    expect(() => queue.appendBatch(mismatchedBundle)).toThrow(
+      `ResourceBundle identity mismatch: ${registeredBundle.bundleId}`,
+    )
+    expect(queue.getSnapshot()).toEqual([])
+    expect(registry.get(registeredBundle.bundleId)).toBeUndefined()
+  })
+
   it('retries only failed items at the tail with a fresh operation token and attempt', async () => {
     const { registry, createBundle } = createRegistryHarness()
     const bundle = createBundle(['retry.glb', 'ahead.obj'])
