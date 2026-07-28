@@ -45,8 +45,14 @@ export function normalizeVirtualPath(value: string): string {
 }
 
 export function normalizeResourceRequest(value: string): string {
-  const decodedRequest = decodePercentEscapes(normalizeSlashes(value.trim()))
-  return normalizeSlashes(decodedRequest)
+  return canonicalizeResourceRequest(value)
+}
+
+export function canonicalizeResourceRequest(value: string): string {
+  const normalizedRequest = normalizeSlashes(value.trim())
+  const withoutSuffix = stripQueryAndFragment(normalizedRequest)
+  const decodedRequest = decodePercentEscapes(withoutSuffix)
+  return normalizeSlashes(decodedRequest).trim()
 }
 
 export function getVirtualFilePath(file: File): string {
@@ -65,25 +71,50 @@ export function getVirtualDirectory(filePath: string): string {
 
 export function getVirtualBasename(filePath: string): string {
   const normalized = normalizeVirtualPath(filePath)
-  const separatorIndex = normalized.lastIndexOf('/')
+  return getCanonicalVirtualBasename(normalized)
+}
+
+export function getCanonicalVirtualBasename(
+  canonicalPath: string,
+): string {
+  const separatorIndex = canonicalPath.lastIndexOf('/')
   return separatorIndex === -1
-    ? normalized
-    : normalized.slice(separatorIndex + 1)
+    ? canonicalPath
+    : canonicalPath.slice(separatorIndex + 1)
+}
+
+function getCanonicalVirtualDirectory(
+  canonicalPath: string,
+): string {
+  const separatorIndex = canonicalPath.lastIndexOf('/')
+  return separatorIndex === -1
+    ? ''
+    : canonicalPath.slice(0, separatorIndex)
+}
+
+export function resolveCanonicalVirtualPath(
+  mainFilePath: string,
+  canonicalRequestPath: string,
+): string {
+  const normalizedRequest = normalizeSlashes(canonicalRequestPath)
+  if (normalizedRequest.startsWith('/')) {
+    return collapseSegments(normalizedRequest)
+  }
+
+  const mainDirectory = getCanonicalVirtualDirectory(mainFilePath)
+  return collapseSegments(
+    mainDirectory === ''
+      ? normalizedRequest
+      : `${mainDirectory}/${normalizedRequest}`,
+  )
 }
 
 export function resolveVirtualPath(
   mainFilePath: string,
   requestPath: string,
 ): string {
-  const normalizedRequest = normalizeSlashes(requestPath)
-  if (normalizedRequest.startsWith('/')) {
-    return normalizeVirtualPath(normalizedRequest)
-  }
-
-  const mainDirectory = getVirtualDirectory(mainFilePath)
-  return normalizeVirtualPath(
-    mainDirectory === ''
-      ? normalizedRequest
-      : `${mainDirectory}/${normalizedRequest}`,
+  return resolveCanonicalVirtualPath(
+    normalizeVirtualPath(mainFilePath),
+    canonicalizeResourceRequest(requestPath),
   )
 }

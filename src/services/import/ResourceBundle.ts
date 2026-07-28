@@ -7,14 +7,15 @@ import type {
 } from '@/types/editor'
 import type { EditorErrorCode } from '@/types/errors'
 import {
-  getVirtualBasename,
+  canonicalizeResourceRequest,
+  getCanonicalVirtualBasename,
   getVirtualFilePath,
-  normalizeResourceRequest,
   normalizeVirtualPath,
-  resolveVirtualPath,
+  resolveCanonicalVirtualPath,
 } from '@/utils/filePaths'
 
 const SUPPORTED_MAIN_EXTENSIONS = new Set(['glb', 'gltf', 'fbx', 'obj'])
+const MAX_RESOURCE_FILE_ID_ATTEMPTS = 100
 
 type ResourceResolutionErrorCode = Extract<
   EditorErrorCode,
@@ -55,10 +56,18 @@ export interface CreateResourceBundleOptions {
   readonly files: readonly File[]
   readonly fileReader?: ResourceFileReader
   readonly objectUrls?: ObjectUrlPort
+  readonly resourceFileIdFactory?: () => ResourceFileId
 }
 
 interface FileDescriptor extends FileDescriptorDto {
   readonly file: File
+}
+
+interface ResourcePathIndexes {
+  readonly exactRelativePath: Map<string, FileDescriptor[]>
+  readonly insensitiveRelativePath: Map<string, FileDescriptor[]>
+  readonly exactBasename: Map<string, FileDescriptor[]>
+  readonly insensitiveBasename: Map<string, FileDescriptor[]>
 }
 
 export class ResourceResolutionError extends Error {
@@ -130,11 +139,27 @@ function isSupportedMainFile(descriptor: FileDescriptor): boolean {
   return isSupportedMainFileName(descriptor.displayName)
 }
 
-function createResourceFileId(
-  bundleId: ResourceBundleId,
-  stableIndex: number,
+function createResourceFileId(): ResourceFileId {
+  return `resource-file:${globalThis.crypto.randomUUID()}` as ResourceFileId
+}
+
+function issueUniqueResourceFileId(
+  factory: () => ResourceFileId,
+  issuedIds: Set<ResourceFileId>,
 ): ResourceFileId {
-  return `${bundleId}:resource-file:${stableIndex}` as ResourceFileId
+  for (
+    let attempt = 0;
+    attempt < MAX_RESOURCE_FILE_ID_ATTEMPTS;
+    attempt += 1
+  ) {
+    const resourceFileId = factory()
+    if (!issuedIds.has(resourceFileId)) {
+      issuedIds.add(resourceFileId)
+      return resourceFileId
+    }
+  }
+
+  throw new Error('Unable to issue a unique ResourceFileId')
 }
 
 function toFileDescriptorDto(
@@ -150,11 +175,53 @@ function toFileDescriptorDto(
   })
 }
 
-function findCandidates(
+function addToIndex(
+  index: Map<string, FileDescriptor[]>,
+  key: string,
+  descriptor: FileDescriptor,
+): void {
+  const candidates = index.get(key)
+  if (candidates === undefined) {
+    index.set(key, [descriptor])
+    return
+  }
+
+  candidates.push(descriptor)
+}
+
+function createResourcePathIndexes(
   files: readonly FileDescriptor[],
-  predicate: (file: FileDescriptor) => boolean,
-): FileDescriptor[] {
-  return files.filter(predicate)
+): ResourcePathIndexes {
+  const indexes: ResourcePathIndexes = {
+    exactRelativePath: new Map(),
+    insensitiveRelativePath: new Map(),
+    exactBasename: new Map(),
+    insensitiveBasename: new Map(),
+  }
+
+  for (const descriptor of files) {
+    const basename = getCanonicalVirtualBasename(
+      descriptor.normalizedPath,
+    )
+    addToIndex(
+      indexes.exactRelativePath,
+      descriptor.normalizedPath,
+      descriptor,
+    )
+    addToIndex(
+      indexes.insensitiveRelativePath,
+      descriptor.normalizedPath.toLowerCase(),
+      descriptor,
+    )
+    addToIndex(indexes.exactBasename, basename, descriptor)
+    addToIndex(
+      indexes.insensitiveBasename,
+      basename.toLowerCase(),
+      descriptor,
+    )
+  }
+
+  return indexes
 }
 
 function candidatePaths(
@@ -165,6 +232,13 @@ function candidatePaths(
 
 function hasUriScheme(value: string): boolean {
   return /^[a-z][a-z0-9+.-]*:/iu.test(value)
+}
+
+function hasEncodedUriBoundary(value: string): boolean {
+  return (
+    /^[a-z][a-z0-9+.-]*%3a/iu.test(value) ||
+    /^(?:(?:%2f)|(?:%5c)){2}/iu.test(value)
+  )
 }
 
 function hexNibble(code: number): number {
@@ -290,7 +364,7 @@ function isValidDataUri(value: string): boolean {
 
 class LocalResourceAttempt implements ResourceAttempt {
   readonly #mainFile: FileDescriptor
-  readonly #files: readonly FileDescriptor[]
+  readonly #pathIndexes: ResourcePathIndexes
   readonly #fileReader: ResourceFileReader
   readonly #objectUrls: ObjectUrlPort
   readonly #onDispose: () => void
@@ -302,13 +376,13 @@ class LocalResourceAttempt implements ResourceAttempt {
 
   constructor(
     mainFile: FileDescriptor,
-    files: readonly FileDescriptor[],
+    pathIndexes: ResourcePathIndexes,
     fileReader: ResourceFileReader,
     objectUrls: ObjectUrlPort,
     onDispose: () => void,
   ) {
     this.#mainFile = mainFile
-    this.#files = files
+    this.#pathIndexes = pathIndexes
     this.#fileReader = fileReader
     this.#objectUrls = objectUrls
     this.#onDispose = onDispose
@@ -340,16 +414,17 @@ class LocalResourceAttempt implements ResourceAttempt {
       )
     }
 
-    const normalizedRequest = normalizeResourceRequest(requestUrl)
-    if (/^data:/iu.test(normalizedRequest)) {
+    const canonicalRequest = canonicalizeResourceRequest(requestUrl)
+    if (/^data:/iu.test(canonicalRequest)) {
       throw new ResourceResolutionError(
         'REMOTE_DEPENDENCY_BLOCKED',
         requestUrl,
       )
     }
     if (
-      normalizedRequest.startsWith('//') ||
-      hasUriScheme(normalizedRequest)
+      canonicalRequest.startsWith('//') ||
+      hasUriScheme(canonicalRequest) ||
+      hasEncodedUriBoundary(canonicalRequest)
     ) {
       throw new ResourceResolutionError(
         'REMOTE_DEPENDENCY_BLOCKED',
@@ -357,7 +432,10 @@ class LocalResourceAttempt implements ResourceAttempt {
       )
     }
 
-    const descriptor = this.#resolveLocalFile(requestUrl)
+    const descriptor = this.#resolveLocalFile(
+      canonicalRequest,
+      requestUrl,
+    )
     const existingUrl = this.#fileUrls.get(descriptor.file)
     if (existingUrl !== undefined) {
       return existingUrl
@@ -394,15 +472,16 @@ class LocalResourceAttempt implements ResourceAttempt {
     }
   }
 
-  #resolveLocalFile(requestUrl: string): FileDescriptor {
-    const relativePath = resolveVirtualPath(
+  #resolveLocalFile(
+    canonicalRequest: string,
+    requestUrl: string,
+  ): FileDescriptor {
+    const relativePath = resolveCanonicalVirtualPath(
       this.#mainFile.normalizedPath,
-      requestUrl,
+      canonicalRequest,
     )
-    const exactRelative = findCandidates(
-      this.#files,
-      (file) => file.normalizedPath === relativePath,
-    )
+    const exactRelative =
+      this.#pathIndexes.exactRelativePath.get(relativePath) ?? []
     const exactMatch = this.#selectCandidate(
       exactRelative,
       requestUrl,
@@ -412,12 +491,11 @@ class LocalResourceAttempt implements ResourceAttempt {
       return exactMatch
     }
 
-    const lowerRelativePath = relativePath.toLocaleLowerCase()
-    const insensitiveRelative = findCandidates(
-      this.#files,
-      (file) =>
-        file.normalizedPath.toLocaleLowerCase() === lowerRelativePath,
-    )
+    const lowerRelativePath = relativePath.toLowerCase()
+    const insensitiveRelative =
+      this.#pathIndexes.insensitiveRelativePath.get(
+        lowerRelativePath,
+      ) ?? []
     const insensitiveMatch = this.#selectCandidate(
       insensitiveRelative,
       requestUrl,
@@ -427,11 +505,10 @@ class LocalResourceAttempt implements ResourceAttempt {
       return insensitiveMatch
     }
 
-    const requestedBasename = getVirtualBasename(relativePath)
-    const exactBasename = findCandidates(
-      this.#files,
-      (file) => getVirtualBasename(file.normalizedPath) === requestedBasename,
-    )
+    const requestedBasename =
+      getCanonicalVirtualBasename(relativePath)
+    const exactBasename =
+      this.#pathIndexes.exactBasename.get(requestedBasename) ?? []
     const basenameMatch = this.#selectCandidate(
       exactBasename,
       requestUrl,
@@ -441,13 +518,9 @@ class LocalResourceAttempt implements ResourceAttempt {
       return basenameMatch
     }
 
-    const lowerBasename = requestedBasename.toLocaleLowerCase()
-    const insensitiveBasename = findCandidates(
-      this.#files,
-      (file) =>
-        getVirtualBasename(file.normalizedPath).toLocaleLowerCase() ===
-        lowerBasename,
-    )
+    const lowerBasename = requestedBasename.toLowerCase()
+    const insensitiveBasename =
+      this.#pathIndexes.insensitiveBasename.get(lowerBasename) ?? []
     const insensitiveBasenameMatch = this.#selectCandidate(
       insensitiveBasename,
       requestUrl,
@@ -509,6 +582,7 @@ export class LocalResourceBundle implements ResourceBundle {
   readonly #fileReader: ResourceFileReader
   readonly #objectUrls: ObjectUrlPort
   readonly #attempts = new Set<LocalResourceAttempt>()
+  readonly #pathIndexes: ResourcePathIndexes
   #files: FileDescriptor[]
   #mainFiles: FileDescriptor[]
   readonly #filesById = new Map<ResourceFileId, FileDescriptor>()
@@ -520,12 +594,19 @@ export class LocalResourceBundle implements ResourceBundle {
     this.batchId = options.batchId
     this.#fileReader = options.fileReader ?? DEFAULT_FILE_READER
     this.#objectUrls = options.objectUrls ?? DEFAULT_OBJECT_URLS
-    this.#files = options.files.map((file, index) =>
+    const resourceFileIdFactory =
+      options.resourceFileIdFactory ?? createResourceFileId
+    const issuedResourceFileIds = new Set<ResourceFileId>()
+    this.#files = options.files.map((file) =>
       createFileDescriptor(
         file,
-        createResourceFileId(options.bundleId, index),
+        issueUniqueResourceFileId(
+          resourceFileIdFactory,
+          issuedResourceFileIds,
+        ),
       ),
     )
+    this.#pathIndexes = createResourcePathIndexes(this.#files)
     this.#mainFiles = this.#files.filter(isSupportedMainFile)
     for (const descriptor of this.#files) {
       this.#filesById.set(descriptor.resourceFileId, descriptor)
@@ -543,17 +624,18 @@ export class LocalResourceBundle implements ResourceBundle {
     if (this.#released) {
       throw new Error('ResourceBundle has been released')
     }
-    const ownedMainFile = this.#filesById.get(mainFile.resourceFileId)
+    const resourceFileId = mainFile.resourceFileId
+    const ownedMainFile = this.#filesById.get(resourceFileId)
     if (
       ownedMainFile === undefined ||
-      !this.#mainFileIds.has(mainFile.resourceFileId)
+      !this.#mainFileIds.has(resourceFileId)
     ) {
       throw new Error('Main file does not belong to this ResourceBundle')
     }
 
     const attempt = new LocalResourceAttempt(
       ownedMainFile,
-      this.#files,
+      this.#pathIndexes,
       this.#fileReader,
       this.#objectUrls,
       () => this.#attempts.delete(attempt),
@@ -574,6 +656,10 @@ export class LocalResourceBundle implements ResourceBundle {
     this.#attempts.clear()
     this.#filesById.clear()
     this.#mainFileIds.clear()
+    this.#pathIndexes.exactRelativePath.clear()
+    this.#pathIndexes.insensitiveRelativePath.clear()
+    this.#pathIndexes.exactBasename.clear()
+    this.#pathIndexes.insensitiveBasename.clear()
     this.#mainFiles = []
     this.#files = []
   }

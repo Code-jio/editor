@@ -474,16 +474,14 @@ describe('ResourceBundle dependency resolution', () => {
       'toLocaleLowerCase',
     ).mockImplementation(function (
       this: string,
-      locales?: string | string[],
+      ...args: Parameters<typeof originalLocaleLowerCase>
     ) {
       const value = String(this)
       if (value.startsWith('drop/bulk/')) {
         unrelatedPathVisits += 1
       }
 
-      return locales === undefined
-        ? originalLocaleLowerCase.call(value)
-        : originalLocaleLowerCase.call(value, locales)
+      return originalLocaleLowerCase.apply(value, args)
     })
 
     try {
