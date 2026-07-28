@@ -1,0 +1,551 @@
+import { createPinia } from 'pinia'
+import * as THREE from 'three'
+import { describe, expect, it, vi } from 'vitest'
+
+import {
+  createEditorSession,
+  type BeforeUnloadPort,
+  type EditorSession,
+} from '@/editor/createEditorSession'
+import type {
+  AdapterInput,
+  AdapterResult,
+  ModelImportAdapter,
+} from '@/services/import/adapters/ModelImportAdapter'
+import { OperationCancelled } from '@/services/import/ModelLoadQueue'
+import type {
+  DraftConfirmationContext,
+  DraftResolution,
+  ExportArtifact,
+  ModelId,
+  ObjectUuid,
+  OperationToken,
+} from '@/types/editor'
+import type {
+  ConfirmationGateway,
+  DownloadPort,
+} from '@/types/ports'
+
+interface Deferred<T> {
+  readonly promise: Promise<T>
+  resolve(value: T): void
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((settle) => {
+    resolve = settle
+  })
+  return { promise, resolve }
+}
+
+async function waitFor(
+  predicate: () => boolean,
+  message: string,
+): Promise<void> {
+  const deadline = performance.now() + 3_000
+  while (!predicate()) {
+    if (performance.now() >= deadline) {
+      throw new Error(message)
+    }
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+  }
+}
+
+class ControlledAdapter implements ModelImportAdapter {
+  readonly formats = ['glb'] as const
+  readonly calls: AdapterInput[] = []
+  private readonly results: Array<Promise<AdapterResult>> = []
+
+  enqueue(result: AdapterResult | Promise<AdapterResult>): void {
+    this.results.push(Promise.resolve(result))
+  }
+
+  async parse(input: AdapterInput): Promise<AdapterResult> {
+    this.calls.push(input)
+    const result = this.results.shift()
+    if (result === undefined) {
+      throw new Error('No controlled adapter result was queued.')
+    }
+    return result
+  }
+}
+
+class FakeConfirmationGateway implements ConfirmationGateway {
+  readonly draftCalls: DraftConfirmationContext[] = []
+  readonly dirtyCalls: ModelId[][] = []
+  readonly warningCalls: ExportArtifact['warnings'][] = []
+  draftResolution: DraftResolution = 'discard'
+  discardDirty = true
+  acceptWarnings = true
+  draftFailure: unknown
+
+  async resolveDraft(
+    context: DraftConfirmationContext,
+  ): Promise<DraftResolution> {
+    this.draftCalls.push(context)
+    if (this.draftFailure !== undefined) {
+      throw this.draftFailure
+    }
+    return this.draftResolution
+  }
+
+  async confirmDiscardDirtyModels(
+    modelIds: readonly ModelId[],
+  ): Promise<boolean> {
+    this.dirtyCalls.push([...modelIds])
+    return this.discardDirty
+  }
+
+  async confirmExportWarnings(
+    warnings: ExportArtifact['warnings'],
+  ): Promise<boolean> {
+    this.warningCalls.push([...warnings])
+    return this.acceptWarnings
+  }
+}
+
+class FakeDownloadPort implements DownloadPort {
+  readonly calls: Array<{
+    artifact: ExportArtifact
+    token: OperationToken
+  }> = []
+  gate: Deferred<void> | undefined
+  failure: unknown
+  disposeCalls = 0
+
+  async download(
+    artifact: ExportArtifact,
+    token: OperationToken,
+  ): Promise<void> {
+    this.calls.push({ artifact, token })
+    if (this.gate !== undefined) {
+      await this.gate.promise
+    }
+    if (this.failure !== undefined) {
+      throw this.failure
+    }
+  }
+
+  dispose(): void {
+    this.disposeCalls += 1
+  }
+}
+
+class FakeBeforeUnloadPort implements BeforeUnloadPort {
+  readonly listeners = new Set<(event: BeforeUnloadEvent) => void>()
+  addCalls = 0
+  removeCalls = 0
+
+  addEventListener(
+    _type: 'beforeunload',
+    listener: (event: BeforeUnloadEvent) => void,
+  ): void {
+    this.addCalls += 1
+    this.listeners.add(listener)
+  }
+
+  removeEventListener(
+    _type: 'beforeunload',
+    listener: (event: BeforeUnloadEvent) => void,
+  ): void {
+    this.removeCalls += 1
+    this.listeners.delete(listener)
+  }
+
+  dispatch(): BeforeUnloadEvent {
+    const event = new Event('beforeunload', {
+      cancelable: true,
+    }) as BeforeUnloadEvent
+    for (const listener of [...this.listeners]) {
+      listener(event)
+    }
+    return event
+  }
+}
+
+function adapterResult(root: THREE.Object3D): AdapterResult {
+  return { root, animations: [], warnings: [] }
+}
+
+function createModelRoot(name: string): THREE.Group {
+  const root = new THREE.Group()
+  root.name = name
+  root.userData = { name }
+  return root
+}
+
+function appendGlbs(session: EditorSession, ...names: string[]): void {
+  session.appendFiles(
+    names.map(
+      (name) =>
+        new File([new Uint8Array([1, 2, 3])], `${name}.glb`, {
+          type: 'model/gltf-binary',
+        }),
+    ),
+  )
+}
+
+async function waitForModels(
+  session: EditorSession,
+  count: number,
+): Promise<void> {
+  await waitFor(
+    () =>
+      session.store.models.length === count
+      && session.store.queueItems.every(
+        (item) => item.status !== 'loading' && item.status !== 'queued',
+      ),
+    `Expected ${count} committed models.`,
+  )
+}
+
+function createHarness(options: {
+  adapter?: ControlledAdapter
+  confirmation?: FakeConfirmationGateway
+  download?: FakeDownloadPort
+  beforeUnload?: FakeBeforeUnloadPort
+  exporter?: (
+    input: THREE.Object3D | THREE.Object3D[],
+  ) => Promise<ArrayBuffer>
+  diagnostics?: (error: unknown) => void
+  scheduleRender?: (callback: FrameRequestCallback) => number
+  raycastTarget?: () => THREE.Object3D | undefined
+} = {}): {
+  session: EditorSession
+  adapter: ControlledAdapter
+  confirmation: FakeConfirmationGateway
+  download: FakeDownloadPort
+  beforeUnload: FakeBeforeUnloadPort
+} {
+  const adapter = options.adapter ?? new ControlledAdapter()
+  const confirmation =
+    options.confirmation ?? new FakeConfirmationGateway()
+  const download = options.download ?? new FakeDownloadPort()
+  const beforeUnload = options.beforeUnload ?? new FakeBeforeUnloadPort()
+  const session = createEditorSession({
+    pinia: createPinia(),
+    confirmation,
+    download,
+    beforeUnload,
+    diagnosticReporter: options.diagnostics,
+    importOptions: { adapters: [adapter] },
+    exportOptions: {
+      exporterFactory: () => ({
+        parseAsync: async (input) =>
+          options.exporter?.(input) ?? new ArrayBuffer(8),
+      }),
+    },
+    engineOptions: {
+      scheduleRender: options.scheduleRender,
+      raycasterFactory:
+        options.raycastTarget === undefined
+          ? undefined
+          : () => ({
+              setFromCamera: () => undefined,
+              intersectObjects: () => {
+                const object = options.raycastTarget?.()
+                return object === undefined ? [] : [{ object }]
+              },
+            }),
+    },
+  })
+
+  return {
+    session,
+    adapter,
+    confirmation,
+    download,
+    beforeUnload,
+  }
+}
+
+describe('EditorSession transactions', () => {
+  it('loads serially and lets only the first committed model take selection', async () => {
+    const firstGate = deferred<AdapterResult>()
+    const firstRoot = createModelRoot('First')
+    const secondRoot = createModelRoot('Second')
+    const harness = createHarness()
+    harness.adapter.enqueue(firstGate.promise)
+    harness.adapter.enqueue(adapterResult(secondRoot))
+
+    appendGlbs(harness.session, 'first', 'second')
+    await waitFor(
+      () => harness.adapter.calls.length === 1,
+      'The first import did not start.',
+    )
+    expect(harness.adapter.calls).toHaveLength(1)
+
+    firstGate.resolve(adapterResult(firstRoot))
+    await waitForModels(harness.session, 2)
+
+    expect(harness.adapter.calls.map((call) => call.item.mainFile.displayName))
+      .toEqual(['first.glb', 'second.glb'])
+    expect(harness.session.store.models.map((model) => model.displayName))
+      .toEqual(['First', 'Second'])
+    expect(harness.session.store.selectedUuid).toBe(firstRoot.uuid)
+    expect(harness.session.store.selectedUuid).not.toBe(secondRoot.uuid)
+    expect(harness.session.store.sceneTree[0]?.children).toHaveLength(2)
+  })
+
+  it('shares one draft guard across tree and viewport apply, discard, cancel, and invalid JSON branches', async () => {
+    const root = createModelRoot('DraftRoot')
+    const first = new THREE.Mesh(
+      new THREE.BufferGeometry(),
+      new THREE.MeshBasicMaterial(),
+    )
+    first.name = 'FirstChild'
+    first.userData = { value: 'old' }
+    const second = new THREE.Mesh(
+      new THREE.BufferGeometry(),
+      new THREE.MeshBasicMaterial(),
+    )
+    second.name = 'SecondChild'
+    root.add(first, second)
+    const harness = createHarness({
+      raycastTarget: () => second,
+    })
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'draft')
+    await waitForModels(harness.session, 1)
+
+    expect(
+      await harness.session.requestSelection(first.uuid as ObjectUuid),
+    ).toBe(true)
+    harness.session.updateStructuredUserDataDraft({ value: 'cancelled' })
+    harness.confirmation.draftResolution = 'cancel'
+    expect(
+      await harness.session.requestSelection(second.uuid as ObjectUuid),
+    ).toBe(false)
+    expect(harness.session.store.selectedUuid).toBe(first.uuid)
+
+    harness.confirmation.draftResolution = 'discard'
+    const viewport = document.createElement('div')
+    Object.defineProperties(viewport, {
+      clientWidth: { value: 100 },
+      clientHeight: { value: 100 },
+    })
+    harness.session.mountViewport(viewport)
+    const canvas = viewport.querySelector('canvas')
+    if (canvas !== null) {
+      canvas.getBoundingClientRect = () =>
+        new DOMRect(0, 0, 100, 100)
+    }
+    expect(
+      await harness.session.requestViewportSelection(10, 10),
+    ).toBe(true)
+    expect(harness.session.store.selectedUuid).toBe(second.uuid)
+    expect(first.userData).toEqual({ value: 'old' })
+
+    expect(
+      await harness.session.requestSelection(first.uuid as ObjectUuid),
+    ).toBe(true)
+    harness.session.updateStructuredUserDataDraft({ value: 'applied' })
+    harness.confirmation.draftResolution = 'apply'
+    expect(
+      await harness.session.requestSelection(second.uuid as ObjectUuid),
+    ).toBe(true)
+    expect(first.userData).toEqual({ value: 'applied' })
+
+    expect(
+      await harness.session.requestSelection(first.uuid as ObjectUuid),
+    ).toBe(true)
+    harness.session.updateJsonUserDataDraft('{"value":')
+    expect(await harness.session.requestEditorMode('form')).toBe(false)
+    expect(
+      await harness.session.requestViewportSelection(10, 10),
+    ).toBe(false)
+    expect(harness.session.store.selectedUuid).toBe(first.uuid)
+  })
+
+  it('serializes selected, explicit, and all exports and rejects stale completion', async () => {
+    const firstRoot = createModelRoot('ExportFirst')
+    const secondRoot = createModelRoot('ExportSecond')
+    const exportGate = deferred<ArrayBuffer>()
+    const exportedInputs: THREE.Object3D[][] = []
+    const harness = createHarness({
+      exporter: async (input) => {
+        exportedInputs.push(Array.isArray(input) ? input : [input])
+        if (exportedInputs.length === 1) {
+          return exportGate.promise
+        }
+        return new ArrayBuffer(8)
+      },
+    })
+    harness.adapter.enqueue(adapterResult(firstRoot))
+    harness.adapter.enqueue(adapterResult(secondRoot))
+    appendGlbs(harness.session, 'export-first', 'export-second')
+    await waitForModels(harness.session, 2)
+
+    harness.session.updateStructuredUserDataDraft({ edited: true })
+    await harness.session.applyUserDataDraft()
+    const firstExport = harness.session.exportSelectedModel()
+    await waitFor(
+      () => exportedInputs.length === 1,
+      'The first export did not start.',
+    )
+    await expect(harness.session.exportAll()).rejects.toThrow(/progress/iu)
+    exportGate.resolve(new ArrayBuffer(8))
+    await firstExport
+    expect(harness.download.calls[0]?.token.operationId).toMatch(/^export-/u)
+    expect(harness.session.store.models[0]?.isDirty).toBe(false)
+
+    await harness.session.exportModel(
+      harness.session.store.models[1]!.modelId,
+    )
+    await harness.session.exportAll()
+    expect(exportedInputs.map((roots) => roots.length)).toEqual([1, 1, 2])
+    expect(
+      new Set(
+        harness.download.calls.map((call) => call.token.operationId),
+      ).size,
+    ).toBe(3)
+
+    const staleGate = deferred<void>()
+    harness.download.gate = staleGate
+    const staleExport = harness.session.exportAll()
+    await waitFor(
+      () => harness.download.calls.length === 4,
+      'The stale download did not start.',
+    )
+    await harness.session.clearWorkspace()
+    staleGate.resolve()
+    await expect(staleExport).rejects.toBeInstanceOf(OperationCancelled)
+    expect(harness.session.store.models).toEqual([])
+  })
+
+  it('confirms dirty removal and selects a neighboring model only after commit', async () => {
+    const firstRoot = createModelRoot('RemoveFirst')
+    const secondRoot = createModelRoot('RemoveSecond')
+    const harness = createHarness()
+    harness.adapter.enqueue(adapterResult(firstRoot))
+    harness.adapter.enqueue(adapterResult(secondRoot))
+    appendGlbs(harness.session, 'remove-first', 'remove-second')
+    await waitForModels(harness.session, 2)
+
+    harness.session.updateStructuredUserDataDraft({ dirty: true })
+    await harness.session.applyUserDataDraft()
+    harness.confirmation.discardDirty = false
+    await harness.session.removeSelectedModel()
+    expect(harness.session.store.models).toHaveLength(2)
+
+    harness.confirmation.discardDirty = true
+    await harness.session.removeSelectedModel()
+    expect(harness.session.store.models).toHaveLength(1)
+    expect(harness.session.store.models[0]?.displayName).toBe('RemoveSecond')
+    expect(harness.session.store.selectedUuid).toBe(secondRoot.uuid)
+    expect(harness.confirmation.dirtyCalls).toHaveLength(2)
+  })
+
+  it('invalidates active import on clear, disposes late resources, and never resurrects it', async () => {
+    const resultGate = deferred<AdapterResult>()
+    const root = createModelRoot('Late')
+    const geometry = new THREE.BufferGeometry()
+    const material = new THREE.MeshBasicMaterial()
+    const disposeGeometry = vi.spyOn(geometry, 'dispose')
+    const disposeMaterial = vi.spyOn(material, 'dispose')
+    root.add(new THREE.Mesh(geometry, material))
+    const harness = createHarness()
+    harness.adapter.enqueue(resultGate.promise)
+    appendGlbs(harness.session, 'late')
+    await waitFor(
+      () => harness.adapter.calls.length === 1,
+      'The active import did not start.',
+    )
+    const generation = harness.session.store.workspaceGeneration
+
+    await harness.session.clearWorkspace()
+    expect(harness.session.store.workspaceGeneration).toBe(generation + 1)
+    resultGate.resolve(adapterResult(root))
+    await waitFor(
+      () => disposeGeometry.mock.calls.length === 1,
+      'The stale imported resources were not disposed.',
+    )
+
+    expect(disposeGeometry).toHaveBeenCalledTimes(1)
+    expect(disposeMaterial).toHaveBeenCalledTimes(1)
+    expect(harness.session.store.models).toEqual([])
+    expect(root.parent).toBeNull()
+  })
+
+  it('prompts before unload only while dirty and disposes owned ports once', async () => {
+    const root = createModelRoot('Unload')
+    const harness = createHarness()
+
+    expect(harness.beforeUnload.dispatch().defaultPrevented).toBe(false)
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'unload')
+    await waitForModels(harness.session, 1)
+    expect(harness.beforeUnload.dispatch().defaultPrevented).toBe(false)
+
+    harness.session.updateStructuredUserDataDraft({ pending: true })
+    expect(harness.beforeUnload.dispatch().defaultPrevented).toBe(true)
+    harness.session.discardUserDataDraft()
+    expect(harness.beforeUnload.dispatch().defaultPrevented).toBe(false)
+    harness.session.updateStructuredUserDataDraft({ committed: true })
+    await harness.session.applyUserDataDraft()
+    expect(harness.beforeUnload.dispatch().defaultPrevented).toBe(true)
+
+    harness.session.dispose()
+    harness.session.dispose()
+    expect(harness.download.disposeCalls).toBe(1)
+    expect(harness.beforeUnload.addCalls).toBe(1)
+    expect(harness.beforeUnload.removeCalls).toBe(1)
+    expect(harness.beforeUnload.listeners.size).toBe(0)
+  })
+
+  it('contains confirmation, download, Store-listener, registration, and render failures', async () => {
+    const diagnostics: unknown[] = []
+    const root = createModelRoot('Committed')
+    const harness = createHarness({
+      diagnostics: (error) => diagnostics.push(error),
+      scheduleRender: () => {
+        throw new Error('render schedule failed')
+      },
+    })
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'committed')
+    await waitForModels(harness.session, 1)
+    expect(harness.session.store.models).toHaveLength(1)
+    expect(diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ message: 'render schedule failed' }),
+      ]),
+    )
+
+    const originalSetModels = harness.session.store.setModels
+    harness.session.store.setModels = () => {
+      throw new Error('store listener failed')
+    }
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'duplicate')
+    await waitFor(
+      () =>
+        harness.session.store.queueItems.some(
+          (item) => item.status === 'failed',
+        ),
+      'The duplicate registration did not fail transactionally.',
+    )
+    harness.session.store.setModels = originalSetModels
+    expect(root.parent).not.toBeNull()
+    expect(diagnostics).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ message: 'store listener failed' }),
+      ]),
+    )
+
+    harness.session.updateStructuredUserDataDraft({ changed: true })
+    harness.confirmation.draftFailure = new Error('confirmation failed')
+    await expect(
+      harness.session.requestSelection(null),
+    ).rejects.toThrow('confirmation failed')
+    expect(harness.session.store.selectedUuid).toBe(root.uuid)
+
+    harness.confirmation.draftFailure = undefined
+    await harness.session.applyUserDataDraft()
+    harness.download.failure = new Error('download failed')
+    await expect(harness.session.exportAll()).rejects.toThrow('download failed')
+    expect(harness.session.store.workspacePhase).toBe('ready')
+    expect(harness.session.store.models[0]?.isDirty).toBe(true)
+  })
+})
