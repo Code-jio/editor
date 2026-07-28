@@ -32,6 +32,10 @@ const props = withDefaults(
   },
 )
 
+const emit = defineEmits<{
+  'selection-error': [error: unknown]
+}>()
+
 const canvasHost = ref<HTMLElement>()
 const localMountFailed = ref(false)
 let resizeObserver: ResizeObserver | undefined
@@ -82,9 +86,15 @@ function handlePointerSelection(event: MouseEvent): void {
     return
   }
 
-  void Promise.resolve(
-    props.port.requestViewportSelection(event.clientX, event.clientY),
-  )
+  try {
+    void Promise.resolve(
+      props.port.requestViewportSelection(event.clientX, event.clientY),
+    ).catch((error: unknown) => {
+      emit('selection-error', error)
+    })
+  } catch (error: unknown) {
+    emit('selection-error', error)
+  }
 }
 
 function handleDragOver(event: DragEvent): void {
