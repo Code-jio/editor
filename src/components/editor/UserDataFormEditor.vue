@@ -23,6 +23,7 @@ interface FieldRow {
 const props = withDefaults(
   defineProps<{
     modelValue: JsonObject
+    selectionKey: string
     readonly?: boolean
   }>(),
   {
@@ -38,6 +39,7 @@ const emit = defineEmits<{
 const componentId = useId()
 let rowSequence = 0
 let pendingSignatures: string[] = []
+let activeSelectionKey = props.selectionKey
 
 function nextRowId(): string {
   rowSequence += 1
@@ -281,10 +283,19 @@ function changeKind(row: FieldRow): void {
 }
 
 watch(
-  () => props.modelValue,
-  (value) => {
+  () => [props.selectionKey, props.modelValue] as const,
+  ([selectionKey, value]) => {
     const normalized = normalizeOrEmpty(value)
     const signature = JSON.stringify(normalized)
+
+    if (selectionKey !== activeSelectionKey) {
+      activeSelectionKey = selectionKey
+      pendingSignatures = []
+      rows.value = rowsFromValue(normalized)
+      emitIssues([])
+      return
+    }
+
     const acknowledgementIndex = pendingSignatures.lastIndexOf(signature)
 
     if (
@@ -295,7 +306,7 @@ watch(
     }
     pendingSignatures = []
     rows.value = rowsFromValue(normalized, rows.value)
-    issues.value = []
+    emitIssues([])
   },
   { deep: true },
 )

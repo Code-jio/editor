@@ -8,6 +8,7 @@ import { userDataCodec } from '@/utils/userDataCodec'
 const props = withDefaults(
   defineProps<{
     modelValue: string
+    selectionKey: string
     readonly?: boolean
   }>(),
   {
@@ -26,6 +27,7 @@ const issues = ref<UserDataValidationIssue[]>([])
 const editorId = useId()
 const issueListId = `${editorId}-issues`
 let pendingTexts: string[] = []
+let activeSelectionKey = props.selectionKey
 
 function syntaxIssue(error: unknown): UserDataValidationIssue {
   const detail = error instanceof Error ? error.message : 'Unknown parse error.'
@@ -71,8 +73,16 @@ function handleInput(): void {
 }
 
 watch(
-  () => props.modelValue,
-  (value) => {
+  () => [props.selectionKey, props.modelValue] as const,
+  ([selectionKey, value]) => {
+    if (selectionKey !== activeSelectionKey) {
+      activeSelectionKey = selectionKey
+      pendingTexts = []
+      text.value = value
+      validateCurrent(false)
+      return
+    }
+
     const acknowledgementIndex = pendingTexts.lastIndexOf(value)
     if (
       acknowledgementIndex >= 0 &&

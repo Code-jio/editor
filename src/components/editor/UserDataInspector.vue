@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, useId, watch } from 'vue'
 
 import UserDataFormEditor from '@/components/editor/UserDataFormEditor.vue'
 import UserDataJsonEditor from '@/components/editor/UserDataJsonEditor.vue'
 import type { SelectedObjectDto } from '@/types/editor'
 import type { UserDataValidationIssue } from '@/types/errors'
 import type { JsonObject } from '@/types/json'
+import { userDataCodec } from '@/utils/userDataCodec'
 
 type EditorMode = 'form' | 'json'
 
@@ -33,6 +34,16 @@ const emit = defineEmits<{
 const localIssues = ref<UserDataValidationIssue[]>([])
 const locallyChanged = ref(false)
 const switchBlocked = ref(false)
+const formTab = ref<HTMLButtonElement | null>(null)
+const jsonTab = ref<HTMLButtonElement | null>(null)
+const inspectorTitleId = `${useId()}-user-data-title`
+let latestLocalDraft: JsonObject | null = null
+
+const selectionKey = computed(() =>
+  props.selection === null
+    ? ''
+    : JSON.stringify([props.selection.modelId, props.selection.uuid]),
+)
 
 const editableDraft = computed(() =>
   props.selection !== null &&
@@ -79,6 +90,7 @@ function handleValidation(nextIssues: UserDataValidationIssue[]): void {
 
 function handleFormChange(value: JsonObject): void {
   locallyChanged.value = true
+  latestLocalDraft = userDataCodec.clone(value)
   emit('update:draft', value)
   emit('update:json-text', JSON.stringify(value, null, 2))
 }
@@ -90,19 +102,43 @@ function handleJsonText(value: string): void {
 
 function handleJsonChange(value: JsonObject): void {
   locallyChanged.value = true
+  latestLocalDraft = userDataCodec.clone(value)
   emit('update:draft', value)
 }
 
-function requestMode(mode: EditorMode): void {
-  if (mode === props.mode) {
-    return
+function requestMode(mode: EditorMode, force = false): boolean {
+  if (!force && mode === props.mode) {
+    return true
   }
-  if (props.mode === 'json' && hasBlockingIssue.value) {
+  if (hasBlockingIssue.value) {
     switchBlocked.value = true
-    return
+    return false
   }
   switchBlocked.value = false
   emit('request-mode', mode)
+  return true
+}
+
+function handleModeKeydown(event: KeyboardEvent, currentMode: EditorMode): void {
+  let targetMode: EditorMode | null = null
+
+  if (event.key === 'Home') {
+    targetMode = 'form'
+  } else if (event.key === 'End') {
+    targetMode = 'json'
+  } else if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+    targetMode = currentMode === 'form' ? 'json' : 'form'
+  }
+
+  if (targetMode === null) {
+    return
+  }
+
+  event.preventDefault()
+  if (requestMode(targetMode, true)) {
+    const target = targetMode === 'form' ? formTab.value : jsonTab.value
+    target?.focus()
+  }
 }
 
 function applyDraft(): void {
@@ -116,21 +152,67 @@ function cancelDraft(): void {
   locallyChanged.value = false
   localIssues.value = []
   switchBlocked.value = false
+  latestLocalDraft = null
   emit('cancel')
 }
+
+watch(selectionKey, () => {
+  locallyChanged.value = false
+  localIssues.value = []
+  switchBlocked.value = false
+  latestLocalDraft = null
+  emit('validation-change', [])
+})
+
+watch(
+  () =>
+    [
+      props.draft,
+      props.baseline,
+      props.dirty,
+      props.validationIssues,
+    ] as const,
+  () => {
+    if (
+      !locallyChanged.value ||
+      hasBlockingIssue.value ||
+      props.dirty ||
+      props.draft === null ||
+      props.baseline === null ||
+      latestLocalDraft === null
+    ) {
+      return
+    }
+
+    if (
+      userDataCodec.equals(props.draft, props.baseline) &&
+      userDataCodec.equals(props.draft, latestLocalDraft)
+    ) {
+      locallyChanged.value = false
+      localIssues.value = []
+      switchBlocked.value = false
+      latestLocalDraft = null
+      emit('validation-change', [])
+    }
+  },
+  { deep: true },
+)
 </script>
 
 <template>
   <aside
     class="inspector"
     data-testid="user-data-inspector"
+    :aria-labelledby="inspectorTitleId"
   >
     <header class="inspector-header">
       <div>
         <p class="eyebrow">
           Object metadata
         </p>
-        <h2>userData inspector</h2>
+        <h2 :id="inspectorTitleId">
+          userData inspector
+        </h2>
       </div>
       <span
         v-if="selection !== null && !isVirtualRoot"
@@ -179,6 +261,7 @@ function cancelDraft(): void {
       >
         <button
           id="metadata-form-tab"
+          ref="formTab"
           type="button"
           role="tab"
           data-mode="form"
@@ -186,11 +269,13 @@ function cancelDraft(): void {
           :aria-selected="mode === 'form'"
           :tabindex="mode === 'form' ? 0 : -1"
           @click="requestMode('form')"
+          @keydown="handleModeKeydown($event, 'form')"
         >
           Form
         </button>
         <button
           id="metadata-json-tab"
+          ref="jsonTab"
           type="button"
           role="tab"
           data-mode="json"
@@ -198,6 +283,7 @@ function cancelDraft(): void {
           :aria-selected="mode === 'json'"
           :tabindex="mode === 'json' ? 0 : -1"
           @click="requestMode('json')"
+          @keydown="handleModeKeydown($event, 'json')"
         >
           JSON
         </button>
@@ -208,7 +294,7 @@ function cancelDraft(): void {
         class="switch-error"
         role="alert"
       >
-        Repair or cancel the invalid JSON before switching editor modes.
+        Repair or cancel the invalid metadata before switching editor modes.
       </p>
 
       <section
@@ -232,6 +318,7 @@ function cancelDraft(): void {
       >
         <UserDataFormEditor
           :model-value="editableDraft"
+          :selection-key="selectionKey"
           @change="handleFormChange"
           @validation-change="handleValidation"
         />
@@ -245,6 +332,7 @@ function cancelDraft(): void {
       >
         <UserDataJsonEditor
           :model-value="jsonText"
+          :selection-key="selectionKey"
           @update:model-value="handleJsonText"
           @change="handleJsonChange"
           @validation-change="handleValidation"
