@@ -198,7 +198,7 @@ function cloneSkeleton(
   })
   const clonedBoneInverses = sourceSkeleton.boneInverses.map(
     (boneInverse, index) => {
-      if ((boneInverse as THREE.Matrix4 | undefined)?.isMatrix4 !== true) {
+      if (!(boneInverse instanceof THREE.Matrix4)) {
         throw new Error(
           `The source skeleton inverse at index ${index} is not a Matrix4.`,
         )
