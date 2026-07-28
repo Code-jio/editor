@@ -944,6 +944,56 @@ describe('ModelLoadQueue', () => {
     expect(registry.get(bundle.bundleId)).toBeUndefined()
   })
 
+  it('retries removed pending ownership during workspace reset before the active item settles', async () => {
+    const { registry, createBundle } = createRegistryHarness()
+    const bundle = createBundle(['active.glb', 'remove.obj'])
+    const controlled = createControlledExecutor()
+    const queue = createQueue(registry, controlled.executor)
+    const originalRelease = registry.releaseReference.bind(registry)
+    let releaseMayFail = true
+    const releaseReference = vi
+      .spyOn(registry, 'releaseReference')
+      .mockImplementation((bundleId, referenceId, options) => {
+        if (releaseMayFail && referenceId === 'queue-2') {
+          throw new Error('remove release failed')
+        }
+        originalRelease(bundleId, referenceId, options)
+      })
+    const events: QueueEvent[] = []
+    queue.subscribe((event) => events.push(event))
+
+    const result = queue.appendBatch(bundle)
+    const active = await controlled.waitForCall(0)
+
+    queue.remove(result.queuedItemIds[1]!)
+    releaseMayFail = false
+
+    expect(() => queue.clearForWorkspaceReset(9)).not.toThrow()
+    expect(
+      releaseReference.mock.calls.filter(([, referenceId]) =>
+        referenceId === result.queuedItemIds[1],
+      ),
+    ).toHaveLength(2)
+    expect(queue.getSnapshot().map((item) => item.queueItemId)).toEqual([
+      result.queuedItemIds[0],
+    ])
+    expect(events.at(-1)).toEqual({
+      type: 'item-updated',
+      queueItemId: result.queuedItemIds[0],
+    })
+
+    const idle = waitForIdle(queue)
+    active.gate.resolve()
+    await idle
+
+    expect(registry.get(bundle.bundleId)).toBeUndefined()
+    expect(
+      releaseReference.mock.calls.filter(([, referenceId]) =>
+        referenceId === result.queuedItemIds[1],
+      ),
+    ).toHaveLength(2)
+  })
+
   it('clears all non-active history despite release failures and retries pending ownership on dispose', async () => {
     const { registry, createBundle } = createRegistryHarness()
     const bundle = createBundle(['active.glb', 'second.gltf', 'third.obj'])
