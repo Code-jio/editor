@@ -20,7 +20,9 @@ import type {
   ModelId,
   ObjectUuid,
   OperationToken,
+  UserDataDraftWriteStamp,
 } from '@/types/editor'
+import type { JsonObject } from '@/types/json'
 import type {
   ConfirmationGateway,
   DownloadPort,
@@ -225,6 +227,43 @@ function appendGlbs(session: EditorSession, ...names: string[]): void {
   )
 }
 
+function draftWriteStamp(
+  session: EditorSession,
+  sequence = session.store.userDataLocalWriteSequence + 1,
+): UserDataDraftWriteStamp {
+  const { selectedModelId, selectedUuid, userDataDraftRevision } =
+    session.store
+  if (selectedModelId === null || selectedUuid === null) {
+    throw new Error('A selected object is required for a local draft write.')
+  }
+  return {
+    draftRevision: userDataDraftRevision,
+    sequence,
+    modelId: selectedModelId,
+    objectUuid: selectedUuid,
+  }
+}
+
+function editStructuredDraft(
+  session: EditorSession,
+  value: JsonObject,
+): boolean {
+  return session.updateStructuredUserDataDraft(
+    value,
+    draftWriteStamp(session),
+  )
+}
+
+function editJsonDraft(
+  session: EditorSession,
+  value: string,
+): boolean {
+  return session.updateJsonUserDataDraft(
+    value,
+    draftWriteStamp(session),
+  )
+}
+
 function watchStoreWrites(session: EditorSession): Array<ReturnType<typeof vi.spyOn>> {
   const store = session.store
   return [
@@ -371,7 +410,7 @@ describe('EditorSession transactions', () => {
     expect(
       await harness.session.requestSelection(first.uuid as ObjectUuid),
     ).toBe(true)
-    harness.session.updateStructuredUserDataDraft({ value: 'cancelled' })
+    editStructuredDraft(harness.session, { value: 'cancelled' })
     harness.confirmation.draftResolution = 'cancel'
     expect(
       await harness.session.requestSelection(second.uuid as ObjectUuid),
@@ -399,7 +438,7 @@ describe('EditorSession transactions', () => {
     expect(
       await harness.session.requestSelection(first.uuid as ObjectUuid),
     ).toBe(true)
-    harness.session.updateStructuredUserDataDraft({ value: 'applied' })
+    editStructuredDraft(harness.session, { value: 'applied' })
     harness.confirmation.draftResolution = 'apply'
     expect(
       await harness.session.requestSelection(second.uuid as ObjectUuid),
@@ -409,12 +448,72 @@ describe('EditorSession transactions', () => {
     expect(
       await harness.session.requestSelection(first.uuid as ObjectUuid),
     ).toBe(true)
-    harness.session.updateJsonUserDataDraft('{"value":')
+    editJsonDraft(harness.session, '{"value":')
     expect(await harness.session.requestEditorMode('form')).toBe(false)
     expect(
       await harness.session.requestViewportSelection(10, 10),
     ).toBe(false)
     expect(harness.session.store.selectedUuid).toBe(first.uuid)
+  })
+
+  it('commits local draft edits once and rejects stale causal stamps', async () => {
+    const root = createModelRoot('CausalDraftRoot')
+    const child = new THREE.Group()
+    child.name = 'CausalDraftChild'
+    child.userData = { value: 'child' }
+    root.add(child)
+    const harness = createHarness()
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'causal-draft')
+    await waitForModels(harness.session, 1)
+
+    const firstStamp = draftWriteStamp(harness.session)
+    expect(
+      harness.session.updateStructuredUserDataDraft(
+        { value: 'first' },
+        firstStamp,
+      ),
+    ).toBe(true)
+    expect(
+      harness.session.updateStructuredUserDataDraft(
+        { value: 'duplicate' },
+        firstStamp,
+      ),
+    ).toBe(false)
+    expect(harness.session.store.userDataDraft).toEqual({
+      value: 'first',
+    })
+
+    const invalidJsonStamp = draftWriteStamp(harness.session)
+    expect(
+      harness.session.updateJsonUserDataDraft(
+        '{"value":',
+        invalidJsonStamp,
+      ),
+    ).toBe(true)
+    expect(harness.session.store.userDataJsonText).toBe('{"value":')
+    expect(harness.session.store.validationIssues).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ severity: 'error' }),
+      ]),
+    )
+
+    expect(
+      await harness.session.requestSelection(child.uuid as ObjectUuid),
+    ).toBe(false)
+    harness.session.discardUserDataDraft()
+    expect(
+      await harness.session.requestSelection(child.uuid as ObjectUuid),
+    ).toBe(true)
+    expect(
+      harness.session.updateStructuredUserDataDraft(
+        { value: 'late-root-write' },
+        invalidJsonStamp,
+      ),
+    ).toBe(false)
+    expect(harness.session.store.userDataDraft).toEqual({
+      value: 'child',
+    })
   })
 
   it('rolls selection back when the Store commit fails and cannot apply the target draft to the old object', async () => {
@@ -466,7 +565,7 @@ describe('EditorSession transactions', () => {
 
     store.setSelection = originalSetSelection
     store.setDraftState = originalSetDraftState
-    harness.session.updateStructuredUserDataDraft({ owner: 'applied-old' })
+    editStructuredDraft(harness.session, { owner: 'applied-old' })
     expect(await harness.session.applyUserDataDraft()).toBe(true)
     expect(first.userData).toEqual({ owner: 'applied-old' })
     expect(second.userData).toEqual({ owner: 'target' })
@@ -525,7 +624,7 @@ describe('EditorSession transactions', () => {
     appendGlbs(harness.session, 'concurrent-selection')
     await waitForModels(harness.session, 1)
     await harness.session.requestSelection(first.uuid as ObjectUuid)
-    harness.session.updateStructuredUserDataDraft({
+    editStructuredDraft(harness.session, {
       owner: 'pending-first',
     })
 
@@ -538,7 +637,7 @@ describe('EditorSession transactions', () => {
         && harness.session.store.selectedUuid === second.uuid
       ) {
         injectedSecondDraft = true
-        harness.session.updateStructuredUserDataDraft({
+        editStructuredDraft(harness.session, {
           owner: 'pending-second',
         })
       }
@@ -597,7 +696,7 @@ describe('EditorSession transactions', () => {
     appendGlbs(harness.session, 'export-first', 'export-second')
     await waitForModels(harness.session, 2)
 
-    harness.session.updateStructuredUserDataDraft({ edited: true })
+    editStructuredDraft(harness.session, { edited: true })
     await harness.session.applyUserDataDraft()
     const firstExport = harness.session.exportSelectedModel()
     await waitFor(
@@ -678,7 +777,7 @@ describe('EditorSession transactions', () => {
     appendGlbs(harness.session, 'remove-first', 'remove-second')
     await waitForModels(harness.session, 2)
 
-    harness.session.updateStructuredUserDataDraft({ dirty: true })
+    editStructuredDraft(harness.session, { dirty: true })
     await harness.session.applyUserDataDraft()
     harness.confirmation.discardDirty = false
     await harness.session.removeSelectedModel()
@@ -821,11 +920,11 @@ describe('EditorSession transactions', () => {
     await waitForModels(harness.session, 1)
     expect(harness.beforeUnload.dispatch().defaultPrevented).toBe(false)
 
-    harness.session.updateStructuredUserDataDraft({ pending: true })
+    editStructuredDraft(harness.session, { pending: true })
     expect(harness.beforeUnload.dispatch().defaultPrevented).toBe(true)
     harness.session.discardUserDataDraft()
     expect(harness.beforeUnload.dispatch().defaultPrevented).toBe(false)
-    harness.session.updateStructuredUserDataDraft({ committed: true })
+    editStructuredDraft(harness.session, { committed: true })
     await harness.session.applyUserDataDraft()
     expect(harness.beforeUnload.dispatch().defaultPrevented).toBe(true)
 
@@ -877,7 +976,7 @@ describe('EditorSession transactions', () => {
       ]),
     )
 
-    harness.session.updateStructuredUserDataDraft({ changed: true })
+    editStructuredDraft(harness.session, { changed: true })
     harness.confirmation.draftFailure = new Error('confirmation failed')
     await expect(
       harness.session.requestSelection(null),
@@ -1005,7 +1104,7 @@ describe('EditorSession transactions', () => {
     harness.adapter.enqueue(adapterResult(root))
     appendGlbs(harness.session, 'dispose-pending')
     await waitForModels(harness.session, 1)
-    harness.session.updateStructuredUserDataDraft({ pending: true })
+    editStructuredDraft(harness.session, { pending: true })
 
     const pending = start(
       harness.session,
@@ -1075,7 +1174,7 @@ describe('EditorSession transactions', () => {
       infiniteFailure,
       iterableFailure,
     ]) {
-      harness.session.updateStructuredUserDataDraft({
+      editStructuredDraft(harness.session, {
         failureIndex: diagnostics.length,
       })
       harness.confirmation.draftFailure = failure
@@ -1110,7 +1209,7 @@ describe('EditorSession transactions', () => {
     harness.adapter.enqueue(adapterResult(root))
     appendGlbs(harness.session, 'transient-store-commit')
     await waitForModels(harness.session, 1)
-    harness.session.updateStructuredUserDataDraft({ value: 'new' })
+    editStructuredDraft(harness.session, { value: 'new' })
 
     const originalSetDraftState = harness.session.store.setDraftState
     const setDraftState = vi
@@ -1139,7 +1238,7 @@ describe('EditorSession transactions', () => {
     harness.adapter.enqueue(adapterResult(root))
     appendGlbs(harness.session, 'permanent-store-commit')
     await waitForModels(harness.session, 1)
-    harness.session.updateStructuredUserDataDraft({ value: 'new' })
+    editStructuredDraft(harness.session, { value: 'new' })
 
     harness.session.store.setDraftState = vi.fn(() => {
       throw new Error('permanent draft Store failure')
@@ -1181,7 +1280,7 @@ describe('EditorSession transactions', () => {
     harness.adapter.enqueue(adapterResult(root))
     appendGlbs(harness.session, 'double-commit-failure')
     await waitForModels(harness.session, 1)
-    harness.session.updateStructuredUserDataDraft({ value: 'new' })
+    editStructuredDraft(harness.session, { value: 'new' })
     harness.session.store.setDraftState = vi.fn(() => {
       throw new Error('Store commit failed')
     })
@@ -1234,7 +1333,7 @@ describe('EditorSession transactions', () => {
     harness.adapter.enqueue(adapterResult(root))
     appendGlbs(session, 'dispose-during-apply-recovery')
     await waitForModels(session, 1)
-    session.updateStructuredUserDataDraft({ value: 'new' })
+    editStructuredDraft(session, { value: 'new' })
     const setDraftState = vi.fn(() => {
       throw new Error('trigger diagnostic disposal')
     })

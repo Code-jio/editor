@@ -46,6 +46,7 @@ import type {
   OperationToken,
   QueueItemId,
   SelectedObjectDto,
+  UserDataDraftWriteStamp,
 } from '@/types/editor'
 import type { UserDataValidationIssue } from '@/types/errors'
 import type { JsonObject } from '@/types/json'
@@ -115,8 +116,14 @@ export interface EditorSession {
   ): Promise<boolean>
   appendFiles(files: readonly File[]): void
   requestSelection(uuid: ObjectUuid | null): Promise<boolean>
-  updateStructuredUserDataDraft(value: JsonObject): void
-  updateJsonUserDataDraft(value: string): void
+  updateStructuredUserDataDraft(
+    value: JsonObject,
+    stamp: UserDataDraftWriteStamp,
+  ): boolean
+  updateJsonUserDataDraft(
+    value: string,
+    stamp: UserDataDraftWriteStamp,
+  ): boolean
   requestEditorMode(mode: 'form' | 'json'): Promise<boolean>
   applyUserDataDraft(): Promise<boolean>
   discardUserDataDraft(): void
@@ -505,6 +512,18 @@ export function createEditorSession(
       action()
     } catch (error: unknown) {
       reportDiagnostic(error)
+    }
+  }
+
+  const commitLocalDraftState = (
+    draftState: UserDataDraftState,
+    stamp: UserDataDraftWriteStamp,
+  ): boolean => {
+    try {
+      return store.setLocalDraftState(draftState, stamp)
+    } catch (error: unknown) {
+      reportDiagnostic(error)
+      return false
     }
   }
 
@@ -1527,56 +1546,58 @@ export function createEditorSession(
         false,
         (epoch) => requestSelection(uuid, epoch),
       ),
-    updateStructuredUserDataDraft: (value) => {
+    updateStructuredUserDataDraft: (value, stamp) => {
       if (disposed || store.userDataBaseline === null) {
-        return
+        return false
       }
       const draft = userDataCodec.normalize(value)
-      safeStoreCall(() => {
-        store.setDraftState({
-          baseline: store.userDataBaseline,
+      return commitLocalDraftState({
+        baseline: store.userDataBaseline,
+        draft,
+        jsonText: JSON.stringify(draft, null, 2),
+        editorMode: store.userDataEditorMode,
+        dirty: !userDataCodec.equals(
+          store.userDataBaseline,
           draft,
-          jsonText: JSON.stringify(draft, null, 2),
-          editorMode: store.userDataEditorMode,
-          dirty: !userDataCodec.equals(
-            store.userDataBaseline!,
-            draft,
-          ),
-          validationIssues: userDataCodec.validate(value),
-        })
-      })
+        ),
+        validationIssues: userDataCodec.validate(value),
+      }, stamp)
     },
-    updateJsonUserDataDraft: (value) => {
+    updateJsonUserDataDraft: (value, stamp) => {
       if (disposed || store.userDataBaseline === null) {
-        return
+        return false
       }
+      const invalidJsonState = (
+        issues: UserDataValidationIssue[],
+      ): boolean => commitLocalDraftState({
+        baseline: store.userDataBaseline,
+        draft: store.userDataDraft,
+        jsonText: value,
+        editorMode: 'json',
+        dirty: true,
+        validationIssues: issues,
+      }, stamp)
+
       try {
         const parsed: unknown = JSON.parse(value)
         const issues = userDataCodec.validate(parsed)
         if (blockingIssue(issues)) {
-          safeStoreCall(() => {
-            store.setJsonDraft(value, issues, true)
-          })
-          return
+          return invalidJsonState(issues)
         }
         const draft = userDataCodec.normalize(parsed)
-        safeStoreCall(() => {
-          store.setDraftState({
-            baseline: store.userDataBaseline,
+        return commitLocalDraftState({
+          baseline: store.userDataBaseline,
+          draft,
+          jsonText: value,
+          editorMode: 'json',
+          dirty: !userDataCodec.equals(
+            store.userDataBaseline,
             draft,
-            jsonText: value,
-            editorMode: 'json',
-            dirty: !userDataCodec.equals(
-              store.userDataBaseline!,
-              draft,
-            ),
-            validationIssues: issues,
-          })
-        })
+          ),
+          validationIssues: issues,
+        }, stamp)
       } catch (error: unknown) {
-        safeStoreCall(() => {
-          store.setJsonDraft(value, [jsonParseIssue(error)], true)
-        })
+        return invalidJsonState([jsonParseIssue(error)])
       }
     },
     requestEditorMode: (mode) =>

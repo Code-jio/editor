@@ -31,6 +31,7 @@ function modelSummary(): ModelSummaryDto {
   return {
     modelId: selection.modelId,
     sourceName: 'machine.glb',
+    byteLength: 1_024,
     format: 'glb',
     displayName: 'machine.glb',
     rootUuid: selection.uuid,
