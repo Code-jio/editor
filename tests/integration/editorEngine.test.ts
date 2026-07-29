@@ -63,6 +63,9 @@ class TestRenderer implements RendererPort {
   readonly pixelRatios: number[] = []
   readonly sizes: Array<readonly [number, number]> = []
   readonly renderedScenes: THREE.Scene[] = []
+  outputColorSpace = THREE.NoColorSpace
+  toneMapping = THREE.NoToneMapping
+  toneMappingExposure = 0
   disposeCount = 0
   disposeError: Error | undefined
   private width = 0
@@ -1035,6 +1038,34 @@ describe('EditorEngine selection', () => {
 })
 
 describe('EditorEngine viewport lifecycle', () => {
+  it('configures a lit, color-managed viewport for PBR model materials', () => {
+    const { engine, renderer } = mountedEngine()
+    const scene = renderer.renderedScenes.at(-1)
+
+    expect(renderer.outputColorSpace).toBe(THREE.SRGBColorSpace)
+    expect(renderer.toneMapping).toBe(THREE.ACESFilmicToneMapping)
+    expect(renderer.toneMappingExposure).toBeGreaterThan(0)
+    expect(scene?.background).toBeInstanceOf(THREE.Color)
+    expect((scene?.background as THREE.Color).getHex()).not.toBe(0x000000)
+
+    const hemisphereLights = scene?.children.filter(
+      (object): object is THREE.HemisphereLight =>
+        object instanceof THREE.HemisphereLight,
+    )
+    const directionalLights = scene?.children.filter(
+      (object): object is THREE.DirectionalLight =>
+        object instanceof THREE.DirectionalLight,
+    )
+
+    expect(hemisphereLights).toHaveLength(1)
+    expect(hemisphereLights?.[0]?.intensity).toBeGreaterThan(0)
+    expect(directionalLights).toHaveLength(1)
+    expect(directionalLights?.[0]?.intensity).toBeGreaterThan(0)
+    expect(directionalLights?.[0]?.position.length()).toBeGreaterThan(0)
+
+    engine.dispose()
+  })
+
   it('caps pixel ratio, ignores zero-size resize, and renders on demand', () => {
     const { engine, renderer, controls, scheduler } = mountedEngine({
       devicePixelRatio: 3,
