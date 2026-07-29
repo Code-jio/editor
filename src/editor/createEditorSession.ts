@@ -70,6 +70,16 @@ interface SelectionTransactionSnapshot {
   readonly draft: UserDataDraftState
 }
 
+type DraftGuardReason =
+  | { kind: 'selection'; targetUuid: ObjectUuid | null }
+  | { kind: 'export'; scope: ExportScope }
+  | { kind: 'remove-model'; modelId: ModelId }
+  | { kind: 'clear-workspace' }
+  | {
+      kind: 'switch-editor-mode'
+      targetMode: 'form' | 'json'
+    }
+
 export interface BeforeUnloadPort {
   addEventListener(
     type: 'beforeunload',
@@ -158,6 +168,7 @@ function toModelSummary(model: ModelView): ModelSummaryDto {
   return {
     modelId: model.modelId,
     sourceName: model.source.fileName,
+    byteLength: model.source.byteLength,
     format: model.source.format,
     displayName:
       rootName.length > 0 ? rootName : model.source.fileName,
@@ -287,20 +298,138 @@ function disposeUncommittedImportResources(
   disposeCollectedModelResources(disposable)
 }
 
-function safeTechnicalMessage(error: unknown): string {
-  let message =
-    error instanceof Error
-      ? `${error.name}: ${error.message}`
-      : 'Unknown operation failure.'
-  if (error instanceof AggregateError) {
-    const causes = error.errors.map((cause) =>
-      cause instanceof Error
-        ? `${cause.name}: ${cause.message}`
-        : 'Unknown cleanup failure.',
-    )
-    message += ` Causes: ${causes.join('; ')}`
+function safeProperty(
+  value: object,
+  property: PropertyKey,
+): unknown {
+  try {
+    return Reflect.get(value, property)
+  } catch {
+    return undefined
   }
-  return message.slice(0, 2_000)
+}
+
+function safeFailureSummary(
+  value: unknown,
+  fallback: string,
+): string {
+  if (typeof value === 'string') {
+    return value.length > 0 ? value : fallback
+  }
+  if (
+    value === null
+    || (typeof value !== 'object' && typeof value !== 'function')
+  ) {
+    try {
+      return value === undefined
+        ? fallback
+        : `${typeof value}: ${String(value)}`
+    } catch {
+      return fallback
+    }
+  }
+
+  const name = safeProperty(value, 'name')
+  const message = safeProperty(value, 'message')
+  const safeName =
+    typeof name === 'string' && name.length > 0 ? name : undefined
+  const safeMessage =
+    typeof message === 'string' && message.length > 0
+      ? message
+      : undefined
+  if (safeName !== undefined && safeMessage !== undefined) {
+    return `${safeName}: ${safeMessage}`
+  }
+  return safeMessage ?? safeName ?? fallback
+}
+
+function safeIterableValues(
+  value: unknown,
+  limit: number,
+): unknown[] {
+  if (
+    value === null
+    || (typeof value !== 'object' && typeof value !== 'function')
+  ) {
+    return []
+  }
+
+  const iteratorFactory = safeProperty(value, Symbol.iterator)
+  if (typeof iteratorFactory !== 'function') {
+    return []
+  }
+
+  let iterator: unknown
+  try {
+    iterator = Reflect.apply(iteratorFactory, value, [])
+  } catch {
+    return []
+  }
+  if (
+    iterator === null
+    || (typeof iterator !== 'object' && typeof iterator !== 'function')
+  ) {
+    return []
+  }
+
+  const next = safeProperty(iterator, 'next')
+  if (typeof next !== 'function') {
+    return []
+  }
+
+  const values: unknown[] = []
+  for (let index = 0; index < limit; index += 1) {
+    let step: unknown
+    try {
+      step = Reflect.apply(next, iterator, [])
+    } catch {
+      break
+    }
+    if (
+      step === null
+      || (typeof step !== 'object' && typeof step !== 'function')
+    ) {
+      break
+    }
+    if (safeProperty(step, 'done') === true) {
+      break
+    }
+    values.push(safeProperty(step, 'value'))
+  }
+  return values
+}
+
+function safeTechnicalMessage(error: unknown): string {
+  const fallback = 'Unknown operation failure.'
+  try {
+    let message = safeFailureSummary(error, fallback)
+    if (
+      error !== null
+      && (typeof error === 'object' || typeof error === 'function')
+    ) {
+      const causes = safeIterableValues(
+        safeProperty(error, 'errors'),
+        32,
+      ).map((cause) =>
+        safeFailureSummary(cause, 'Unknown nested failure.'),
+      )
+      if (causes.length > 0) {
+        message += ` Causes: ${causes.join('; ')}`
+      }
+    }
+    const bounded = message.slice(0, 2_000)
+    return bounded.length > 0 ? bounded : fallback
+  } catch {
+    return fallback
+  }
+}
+
+function isOperationCancelled(error: unknown): boolean {
+  try {
+    return error instanceof OperationCancelled
+  } catch {
+    return false
+  }
 }
 
 export function createEditorSession(
@@ -336,7 +465,40 @@ export function createEditorSession(
   let activeExportOperationId: string | null = null
   let feedbackSequence = 0
   let disposed = false
+  let lifecycleEpoch = 0
+  let draftTransactionTail: Promise<void> = Promise.resolve()
+  let pendingModelRemoval: Promise<void> | null = null
+  let pendingWorkspaceClear: Promise<void> | null = null
   let viewport: HTMLElement | null = null
+
+  const isLifecycleCurrent = (epoch: number): boolean =>
+    !disposed && epoch === lifecycleEpoch
+
+  const enqueueDraftTransaction = <T>(
+    cancelledValue: T,
+    action: (epoch: number) => T | Promise<T>,
+  ): Promise<T> => {
+    const epoch = lifecycleEpoch
+    const result = draftTransactionTail.then(async () => {
+      if (!isLifecycleCurrent(epoch)) {
+        return cancelledValue
+      }
+      try {
+        const value = await action(epoch)
+        return isLifecycleCurrent(epoch) ? value : cancelledValue
+      } catch (error: unknown) {
+        if (!isLifecycleCurrent(epoch)) {
+          return cancelledValue
+        }
+        throw error
+      }
+    })
+    draftTransactionTail = result.then(
+      () => undefined,
+      () => undefined,
+    )
+    return result
+  }
 
   const safeStoreCall = (action: () => void): void => {
     try {
@@ -352,6 +514,9 @@ export function createEditorSession(
     error: unknown,
   ): void => {
     reportDiagnostic(error)
+    if (disposed) {
+      return
+    }
     const feedback: FeedbackMessage = {
       id: `operation-error:${operation}:${++feedbackSequence}`,
       level: 'error',
@@ -362,6 +527,58 @@ export function createEditorSession(
     safeStoreCall(() => {
       store.addFeedback(feedback)
     })
+  }
+
+  const assignDraftStateDirectly = (
+    draftState: UserDataDraftState,
+    epoch: number,
+  ): void => {
+    const baseline =
+      draftState.baseline === null
+        ? null
+        : userDataCodec.clone(draftState.baseline)
+    const draft =
+      draftState.draft === null
+        ? null
+        : userDataCodec.clone(draftState.draft)
+    const issues = draftState.validationIssues.map(
+      (issue) => ({ ...issue }),
+    )
+    runCleanupActions(
+      [
+        () => {
+          if (isLifecycleCurrent(epoch)) {
+            store.userDataBaseline = baseline
+          }
+        },
+        () => {
+          if (isLifecycleCurrent(epoch)) {
+            store.userDataDraft = draft
+          }
+        },
+        () => {
+          if (isLifecycleCurrent(epoch)) {
+            store.userDataJsonText = draftState.jsonText
+          }
+        },
+        () => {
+          if (isLifecycleCurrent(epoch)) {
+            store.userDataEditorMode = draftState.editorMode
+          }
+        },
+        () => {
+          if (isLifecycleCurrent(epoch)) {
+            store.userDataDraftDirty = draftState.dirty
+          }
+        },
+        () => {
+          if (isLifecycleCurrent(epoch)) {
+            store.validationIssues = issues
+          }
+        },
+      ],
+      'Draft Store recovery was incomplete.',
+    )
   }
 
   const captureSelectionSnapshot =
@@ -448,6 +665,63 @@ export function createEditorSession(
     safeStoreCall(() => {
       store.setSceneTree(projectSceneTree(models).nodes)
     })
+  }
+
+  const commitAppliedDraftToStore = (
+    draftState: UserDataDraftState,
+    epoch: number,
+  ): boolean => {
+    if (!isLifecycleCurrent(epoch)) {
+      return false
+    }
+    const models = engine.listModels()
+    const summaries = models.map(toModelSummary)
+    const sceneTree = projectSceneTree(models).nodes
+    if (!isLifecycleCurrent(epoch)) {
+      return false
+    }
+    store.setDraftState(draftState)
+    if (!isLifecycleCurrent(epoch)) {
+      return false
+    }
+    store.setModels(summaries)
+    if (!isLifecycleCurrent(epoch)) {
+      return false
+    }
+    store.setSceneTree(sceneTree)
+    return isLifecycleCurrent(epoch)
+  }
+
+  const recoverAppliedDraftStore = (
+    draftState: UserDataDraftState,
+    epoch: number,
+  ): boolean => {
+    if (!isLifecycleCurrent(epoch)) {
+      return false
+    }
+    const models = engine.listModels()
+    const summaries = models.map(toModelSummary)
+    const sceneTree = projectSceneTree(models).nodes
+    if (!isLifecycleCurrent(epoch)) {
+      return false
+    }
+    runCleanupActions(
+      [
+        () => assignDraftStateDirectly(draftState, epoch),
+        () => {
+          if (isLifecycleCurrent(epoch)) {
+            store.models = summaries
+          }
+        },
+        () => {
+          if (isLifecycleCurrent(epoch)) {
+            store.sceneTree = sceneTree
+          }
+        },
+      ],
+      'Applied metadata Store recovery was incomplete.',
+    )
+    return isLifecycleCurrent(epoch)
   }
 
   const queueDiagnosticsToFeedback = (): void => {
@@ -647,9 +921,10 @@ export function createEditorSession(
   const hasBlockingDraftIssue = (): boolean =>
     blockingIssue(store.validationIssues)
 
-  const applyUserDataDraft = async (): Promise<boolean> => {
+  const applyUserDataDraft = (epoch: number): boolean => {
     if (
-      store.selectedUuid === null
+      !isLifecycleCurrent(epoch)
+      || store.selectedUuid === null
       || store.userDataDraft === null
       || hasBlockingDraftIssue()
     ) {
@@ -658,44 +933,139 @@ export function createEditorSession(
     safeStoreCall(() => {
       store.setOperationFlag('isApplyingDraft', true)
     })
+    if (!isLifecycleCurrent(epoch)) {
+      return false
+    }
     try {
       const uuid = store.selectedUuid
-      engine.updateUserData(uuid, store.userDataDraft)
+      const objectBeforeCommit = engine.getObject(uuid)
+      if (objectBeforeCommit === undefined) {
+        return false
+      }
+      const selectionSnapshot = captureSelectionSnapshot()
+      const baselineBeforeCommit = userDataCodec.normalize(
+        objectBeforeCommit.userData,
+      )
+      const intendedDraft = userDataCodec.clone(store.userDataDraft)
+
+      engine.updateUserData(uuid, intendedDraft)
+      if (!isLifecycleCurrent(epoch)) {
+        return false
+      }
       const object = engine.getObject(uuid)
       if (object === undefined) {
         return false
       }
       const baseline = userDataCodec.normalize(object.userData)
-      safeStoreCall(() => {
-        store.setDraftState({
-          baseline,
-          draft: userDataCodec.clone(baseline),
-          jsonText: JSON.stringify(baseline, null, 2),
-          editorMode: store.userDataEditorMode,
-          dirty: false,
-          validationIssues: userDataCodec.validate(baseline),
-        })
-      })
-      syncModelsAndTree()
-      return true
+      const committedDraftState: UserDataDraftState = {
+        baseline,
+        draft: userDataCodec.clone(baseline),
+        jsonText: JSON.stringify(baseline, null, 2),
+        editorMode: selectionSnapshot.draft.editorMode,
+        dirty: false,
+        validationIssues: userDataCodec.validate(baseline),
+      }
+      const storeCommitFailures: unknown[] = []
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          if (!commitAppliedDraftToStore(committedDraftState, epoch)) {
+            return false
+          }
+          return isLifecycleCurrent(epoch)
+        } catch (error: unknown) {
+          storeCommitFailures.push(error)
+          reportDiagnostic(error)
+          if (!isLifecycleCurrent(epoch)) {
+            return false
+          }
+        }
+      }
+
+      const recoveryFailures: unknown[] = []
+      try {
+        engine.updateUserData(uuid, baselineBeforeCommit)
+      } catch (error: unknown) {
+        recoveryFailures.push(error)
+        reportDiagnostic(error)
+        if (!isLifecycleCurrent(epoch)) {
+          return false
+        }
+      }
+
+      if (!isLifecycleCurrent(epoch)) {
+        return false
+      }
+      let actualBaseline = baselineBeforeCommit
+      try {
+        const actualObject = engine.getObject(uuid)
+        if (actualObject !== undefined) {
+          actualBaseline = userDataCodec.normalize(actualObject.userData)
+        }
+      } catch (error: unknown) {
+        recoveryFailures.push(error)
+        reportDiagnostic(error)
+        if (!isLifecycleCurrent(epoch)) {
+          return false
+        }
+      }
+
+      const recoveredDraftState: UserDataDraftState = {
+        baseline: actualBaseline,
+        draft: intendedDraft,
+        jsonText: selectionSnapshot.draft.jsonText,
+        editorMode: selectionSnapshot.draft.editorMode,
+        dirty: !userDataCodec.equals(actualBaseline, intendedDraft),
+        validationIssues: selectionSnapshot.draft.validationIssues,
+      }
+      try {
+        if (!recoverAppliedDraftStore(recoveredDraftState, epoch)) {
+          return false
+        }
+      } catch (error: unknown) {
+        recoveryFailures.push(error)
+        reportDiagnostic(error)
+        if (!isLifecycleCurrent(epoch)) {
+          return false
+        }
+      }
+
+      if (!isLifecycleCurrent(epoch)) {
+        return false
+      }
+      const failures = [
+        ...storeCommitFailures,
+        ...recoveryFailures,
+      ]
+      const commitFailure =
+        failures.length === 1
+          ? failures[0]
+          : new AggregateError(
+              failures,
+              'Metadata was applied but Store commit recovery failed.',
+              { cause: storeCommitFailures[0] },
+            )
+      reportUserFailure(
+        'apply-user-data-commit',
+        'Metadata changes could not be committed',
+        commitFailure,
+      )
+      return false
     } finally {
-      safeStoreCall(() => {
-        store.setOperationFlag('isApplyingDraft', false)
-      })
+      if (isLifecycleCurrent(epoch)) {
+        safeStoreCall(() => {
+          store.setOperationFlag('isApplyingDraft', false)
+        })
+      }
     }
   }
 
   const resolveDraft = async (
-    reason:
-      | { kind: 'selection'; targetUuid: ObjectUuid | null }
-      | { kind: 'export'; scope: ExportScope }
-      | { kind: 'remove-model'; modelId: ModelId }
-      | { kind: 'clear-workspace' }
-      | {
-          kind: 'switch-editor-mode'
-          targetMode: 'form' | 'json'
-        },
+    reason: DraftGuardReason,
+    epoch: number,
   ): Promise<boolean> => {
+    if (!isLifecycleCurrent(epoch)) {
+      return false
+    }
     if (!store.userDataDraftDirty) {
       return true
     }
@@ -707,42 +1077,48 @@ export function createEditorSession(
       return false
     }
 
+    const currentUuid = store.selectedUuid
+    const currentModelId = store.selectedModelId
     const resolution = await confirmation.resolveDraft({
-      currentUuid: store.selectedUuid,
-      currentModelId: store.selectedModelId,
+      currentUuid,
+      currentModelId,
       reason,
     })
+    if (
+      !isLifecycleCurrent(epoch)
+      || store.selectedUuid !== currentUuid
+      || store.selectedModelId !== currentModelId
+    ) {
+      return false
+    }
     if (resolution === 'cancel') {
       return false
     }
     if (resolution === 'discard') {
-      const object = engine.getObject(store.selectedUuid)
+      const object = engine.getObject(currentUuid)
       if (object === undefined) {
-        safeStoreCall(() => {
-          store.resetDraft()
-        })
+        store.resetDraft()
       } else {
         const baseline = userDataCodec.normalize(object.userData)
-        safeStoreCall(() => {
-          store.setDraftState({
-            baseline,
-            draft: userDataCodec.clone(baseline),
-            jsonText: JSON.stringify(baseline, null, 2),
-            editorMode: store.userDataEditorMode,
-            dirty: false,
-            validationIssues: userDataCodec.validate(baseline),
-          })
+        store.setDraftState({
+          baseline,
+          draft: userDataCodec.clone(baseline),
+          jsonText: JSON.stringify(baseline, null, 2),
+          editorMode: store.userDataEditorMode,
+          dirty: false,
+          validationIssues: userDataCodec.validate(baseline),
         })
       }
       return true
     }
-    return applyUserDataDraft()
+    return applyUserDataDraft(epoch)
   }
 
   const requestSelection = async (
     uuid: ObjectUuid | null,
+    epoch: number,
   ): Promise<boolean> => {
-    if (disposed) {
+    if (!isLifecycleCurrent(epoch)) {
       return false
     }
     if (uuid === store.selectedUuid) {
@@ -756,11 +1132,14 @@ export function createEditorSession(
         !(await resolveDraft({
           kind: 'selection',
           targetUuid: uuid,
-        }))
+        }, epoch))
       ) {
         return false
       }
     } catch (error: unknown) {
+      if (!isLifecycleCurrent(epoch)) {
+        return false
+      }
       reportUserFailure(
         'selection-confirmation',
         'Selection confirmation failed',
@@ -768,10 +1147,16 @@ export function createEditorSession(
       )
       throw error
     }
+    if (!isLifecycleCurrent(epoch)) {
+      return false
+    }
     return selectCommittedObject(uuid)
   }
 
   const executeExport = async (scope: ExportScope): Promise<void> => {
+    if (disposed) {
+      throw new OperationCancelled()
+    }
     if (activeExportOperationId !== null) {
       throw new Error('An export is already in progress.')
     }
@@ -787,7 +1172,12 @@ export function createEditorSession(
     })
 
     try {
-      if (!(await resolveDraft({ kind: 'export', scope }))) {
+      if (
+        !(await enqueueDraftTransaction(
+          false,
+          (epoch) => resolveDraft({ kind: 'export', scope }, epoch),
+        ))
+      ) {
         return
       }
       assertTokenCurrent(token)
@@ -823,7 +1213,13 @@ export function createEditorSession(
       engine.markExported(artifact.exportedRevisions)
       syncModelsAndTree()
     } catch (error: unknown) {
-      if (!(error instanceof OperationCancelled)) {
+      if (
+        disposed
+        || token.workspaceGeneration !== workspaceGeneration
+      ) {
+        throw new OperationCancelled()
+      }
+      if (!isOperationCancelled(error)) {
         reportUserFailure(
           'export',
           'Export failed',
@@ -835,15 +1231,22 @@ export function createEditorSession(
       if (activeExportOperationId === operationId) {
         activeExportOperationId = null
       }
-      safeStoreCall(() => {
-        store.setWorkspacePhase(
-          engine.listModelIds().length === 0 ? 'empty' : 'ready',
-        )
-      })
+      if (!disposed) {
+        safeStoreCall(() => {
+          store.setWorkspacePhase(
+            engine.listModelIds().length === 0 ? 'empty' : 'ready',
+          )
+        })
+      }
     }
   }
 
-  const removeSelectedModel = async (): Promise<void> => {
+  const removeSelectedModel = async (
+    epoch: number,
+  ): Promise<void> => {
+    if (!isLifecycleCurrent(epoch)) {
+      return
+    }
     const modelId = store.selectedModelId
     if (modelId === null || engine.getModel(modelId) === undefined) {
       return
@@ -852,14 +1255,31 @@ export function createEditorSession(
       store.setOperationFlag('isRemovingModel', true)
     })
     try {
-      if (!(await resolveDraft({ kind: 'remove-model', modelId }))) {
+      if (
+        !(await resolveDraft(
+          { kind: 'remove-model', modelId },
+          epoch,
+        ))
+      ) {
+        return
+      }
+      if (!isLifecycleCurrent(epoch)) {
         return
       }
       const current = engine.getModel(modelId)
       if (
         current !== undefined
         && current.contentRevision !== current.exportedRevision
-        && !(await confirmation.confirmDiscardDirtyModels([modelId]))
+      ) {
+        const accepted =
+          await confirmation.confirmDiscardDirtyModels([modelId])
+        if (!isLifecycleCurrent(epoch) || !accepted) {
+          return
+        }
+      }
+      if (
+        !isLifecycleCurrent(epoch)
+        || engine.getModel(modelId) === undefined
       ) {
         return
       }
@@ -881,6 +1301,9 @@ export function createEditorSession(
         }
       }
     } catch (error: unknown) {
+      if (!isLifecycleCurrent(epoch)) {
+        return
+      }
       reportUserFailure(
         'remove-model',
         'Model removal failed',
@@ -888,18 +1311,33 @@ export function createEditorSession(
       )
       throw error
     } finally {
-      safeStoreCall(() => {
-        store.setOperationFlag('isRemovingModel', false)
-      })
+      if (isLifecycleCurrent(epoch)) {
+        safeStoreCall(() => {
+          store.setOperationFlag('isRemovingModel', false)
+        })
+      }
     }
   }
 
-  const clearWorkspace = async (): Promise<void> => {
+  const clearWorkspace = async (
+    epoch: number,
+  ): Promise<void> => {
+    if (!isLifecycleCurrent(epoch)) {
+      return
+    }
     safeStoreCall(() => {
       store.setOperationFlag('isClearingWorkspace', true)
     })
     try {
-      if (!(await resolveDraft({ kind: 'clear-workspace' }))) {
+      if (
+        !(await resolveDraft(
+          { kind: 'clear-workspace' },
+          epoch,
+        ))
+      ) {
+        return
+      }
+      if (!isLifecycleCurrent(epoch)) {
         return
       }
       const dirtyModelIds = engine
@@ -909,10 +1347,14 @@ export function createEditorSession(
             model.contentRevision !== model.exportedRevision,
         )
         .map((model) => model.modelId)
-      if (
-        dirtyModelIds.length > 0
-        && !(await confirmation.confirmDiscardDirtyModels(dirtyModelIds))
-      ) {
+      if (dirtyModelIds.length > 0) {
+        const accepted =
+          await confirmation.confirmDiscardDirtyModels(dirtyModelIds)
+        if (!isLifecycleCurrent(epoch) || !accepted) {
+          return
+        }
+      }
+      if (!isLifecycleCurrent(epoch)) {
         return
       }
 
@@ -931,6 +1373,9 @@ export function createEditorSession(
         })
       }
     } catch (error: unknown) {
+      if (!isLifecycleCurrent(epoch)) {
+        return
+      }
       reportUserFailure(
         'clear-workspace',
         'Workspace clearing failed',
@@ -938,10 +1383,60 @@ export function createEditorSession(
       )
       throw error
     } finally {
-      safeStoreCall(() => {
-        store.setOperationFlag('isClearingWorkspace', false)
-      })
+      if (isLifecycleCurrent(epoch)) {
+        safeStoreCall(() => {
+          store.setOperationFlag('isClearingWorkspace', false)
+        })
+      }
     }
+  }
+
+  const requestModelRemoval = (): Promise<void> => {
+    if (pendingModelRemoval !== null) {
+      return pendingModelRemoval
+    }
+    const operation = enqueueDraftTransaction(
+      undefined,
+      (epoch) => removeSelectedModel(epoch),
+    )
+    pendingModelRemoval = operation
+    void operation.then(
+      () => {
+        if (pendingModelRemoval === operation) {
+          pendingModelRemoval = null
+        }
+      },
+      () => {
+        if (pendingModelRemoval === operation) {
+          pendingModelRemoval = null
+        }
+      },
+    )
+    return operation
+  }
+
+  const requestWorkspaceClear = (): Promise<void> => {
+    if (pendingWorkspaceClear !== null) {
+      return pendingWorkspaceClear
+    }
+    const operation = enqueueDraftTransaction(
+      undefined,
+      (epoch) => clearWorkspace(epoch),
+    )
+    pendingWorkspaceClear = operation
+    void operation.then(
+      () => {
+        if (pendingWorkspaceClear === operation) {
+          pendingWorkspaceClear = null
+        }
+      },
+      () => {
+        if (pendingWorkspaceClear === operation) {
+          pendingWorkspaceClear = null
+        }
+      },
+    )
+    return operation
   }
 
   const beforeUnloadListener = (event: BeforeUnloadEvent): void => {
@@ -973,6 +1468,9 @@ export function createEditorSession(
   return {
     store,
     mountViewport: (element) => {
+      if (disposed) {
+        return
+      }
       viewport = element
       engine.mount(element)
     },
@@ -980,12 +1478,20 @@ export function createEditorSession(
       viewport = null
     },
     resizeViewport: (width, height) => {
-      if (viewport !== null) {
+      if (!disposed && viewport !== null) {
         engine.resize(width, height)
       }
     },
-    requestViewportSelection: async (clientX, clientY) =>
-      requestSelection(engine.pick(clientX, clientY)),
+    requestViewportSelection: async (clientX, clientY) => {
+      if (disposed) {
+        return false
+      }
+      const uuid = engine.pick(clientX, clientY)
+      return enqueueDraftTransaction(
+        false,
+        (epoch) => requestSelection(uuid, epoch),
+      )
+    },
     appendFiles: (files) => {
       if (disposed || files.length === 0) {
         return
@@ -1016,9 +1522,13 @@ export function createEditorSession(
         syncQueue()
       }
     },
-    requestSelection,
+    requestSelection: (uuid) =>
+      enqueueDraftTransaction(
+        false,
+        (epoch) => requestSelection(uuid, epoch),
+      ),
     updateStructuredUserDataDraft: (value) => {
-      if (store.userDataBaseline === null) {
+      if (disposed || store.userDataBaseline === null) {
         return
       }
       const draft = userDataCodec.normalize(value)
@@ -1037,7 +1547,7 @@ export function createEditorSession(
       })
     },
     updateJsonUserDataDraft: (value) => {
-      if (store.userDataBaseline === null) {
+      if (disposed || store.userDataBaseline === null) {
         return
       }
       try {
@@ -1069,20 +1579,23 @@ export function createEditorSession(
         })
       }
     },
-    requestEditorMode: async (mode) => {
-      try {
-        if (hasBlockingDraftIssue()) {
-          return false
-        }
-        if (
-          !(await resolveDraft({
-            kind: 'switch-editor-mode',
-            targetMode: mode,
-          }))
-        ) {
-          return false
-        }
-        safeStoreCall(() => {
+    requestEditorMode: (mode) =>
+      enqueueDraftTransaction(false, async (epoch) => {
+        try {
+          if (hasBlockingDraftIssue()) {
+            return false
+          }
+          if (
+            !(await resolveDraft({
+              kind: 'switch-editor-mode',
+              targetMode: mode,
+            }, epoch))
+          ) {
+            return false
+          }
+          if (!isLifecycleCurrent(epoch)) {
+            return false
+          }
           store.setDraftState({
             baseline: store.userDataBaseline,
             draft: store.userDataDraft,
@@ -1094,30 +1607,42 @@ export function createEditorSession(
             dirty: store.userDataDraftDirty,
             validationIssues: store.validationIssues,
           })
-        })
-        return true
-      } catch (error: unknown) {
-        reportUserFailure(
-          'switch-editor-mode',
-          'Editor mode could not be changed',
-          error,
-        )
-        throw error
-      }
-    },
-    applyUserDataDraft: async () => {
-      try {
-        return await applyUserDataDraft()
-      } catch (error: unknown) {
-        reportUserFailure(
-          'apply-user-data',
-          'Metadata changes could not be applied',
-          error,
-        )
-        throw error
-      }
-    },
+          return true
+        } catch (error: unknown) {
+          if (!isLifecycleCurrent(epoch)) {
+            return false
+          }
+          reportUserFailure(
+            'switch-editor-mode',
+            'Editor mode could not be changed',
+            error,
+          )
+          throw error
+        }
+      }),
+    applyUserDataDraft: () =>
+      enqueueDraftTransaction(false, (epoch) => {
+        if (!isLifecycleCurrent(epoch)) {
+          return false
+        }
+        try {
+          return applyUserDataDraft(epoch)
+        } catch (error: unknown) {
+          if (!isLifecycleCurrent(epoch)) {
+            return false
+          }
+          reportUserFailure(
+            'apply-user-data',
+            'Metadata changes could not be applied',
+            error,
+          )
+          throw error
+        }
+      }),
     discardUserDataDraft: () => {
+      if (disposed) {
+        return
+      }
       if (store.selectedUuid === null) {
         safeStoreCall(() => {
           store.resetDraft()
@@ -1155,21 +1680,29 @@ export function createEditorSession(
     },
     exportModel: (modelId) =>
       executeExport({ kind: 'model', modelId }),
-    removeSelectedModel,
-    clearWorkspace,
+    removeSelectedModel: requestModelRemoval,
+    clearWorkspace: requestWorkspaceClear,
     retryQueueItem: (id) => {
+      if (disposed) {
+        return
+      }
       queue.retry(id)
       syncQueue()
     },
     removeQueueItem: (id) => {
+      if (disposed) {
+        return
+      }
       queue.remove(id)
       syncQueue()
     },
     frameAll: () => {
-      engine.frameAll()
+      if (!disposed) {
+        engine.frameAll()
+      }
     },
     frameSelectedModel: () => {
-      if (store.selectedModelId !== null) {
+      if (!disposed && store.selectedModelId !== null) {
         engine.frameModel(store.selectedModelId)
       }
     },
@@ -1178,6 +1711,7 @@ export function createEditorSession(
         return
       }
       disposed = true
+      lifecycleEpoch += 1
       workspaceGeneration += 1
       viewport = null
       runCleanupActions(

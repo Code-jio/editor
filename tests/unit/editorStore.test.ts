@@ -55,6 +55,7 @@ function createSummary(
   return {
     modelId: asModelId(modelId),
     sourceName: `${modelId}.glb`,
+    byteLength: 1_024,
     format: 'glb',
     displayName: modelId,
     rootUuid: asObjectUuid(`root-${modelId}`),
@@ -174,6 +175,16 @@ function getDeepestSceneTreeNode(
 describe('editor DTO store', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
+  })
+
+  it('uses the confirmed shell panel defaults', () => {
+    const store = useEditorStore()
+
+    expect(store.layout).toEqual({
+      leftPanelWidth: 300,
+      rightPanelWidth: 380,
+      queueTrayOpen: false,
+    })
   })
 
   it('aggregates model statistics and reports model dirty state', () => {
@@ -540,7 +551,7 @@ describe('editor DTO store', () => {
     expect(store.operationFlags.isClearingWorkspace).toBe(true)
     expect(store.layout).toEqual({
       leftPanelWidth: 360,
-      rightPanelWidth: 360,
+      rightPanelWidth: 380,
       queueTrayOpen: true,
     })
   })

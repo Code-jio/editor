@@ -120,8 +120,8 @@ function createInitialState(): EditorStoreState {
     },
     feedback: [],
     layout: {
-      leftPanelWidth: 320,
-      rightPanelWidth: 360,
+      leftPanelWidth: 300,
+      rightPanelWidth: 380,
       queueTrayOpen: false,
     },
   }
