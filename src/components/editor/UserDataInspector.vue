@@ -3,7 +3,11 @@ import { computed, ref, useId, watch } from 'vue'
 
 import UserDataFormEditor from '@/components/editor/UserDataFormEditor.vue'
 import UserDataJsonEditor from '@/components/editor/UserDataJsonEditor.vue'
-import type { SelectedObjectDto } from '@/types/editor'
+import type {
+  SelectedObjectDto,
+  UserDataDraftWriteStamp,
+  UserDataEditStamp,
+} from '@/types/editor'
 import type { UserDataValidationIssue } from '@/types/errors'
 import type { JsonObject } from '@/types/json'
 import { userDataCodec } from '@/utils/userDataCodec'
@@ -18,13 +22,14 @@ const props = defineProps<{
   jsonText: string
   mode: EditorMode
   dirty: boolean
+  draftRevision: number
   validationIssues: readonly UserDataValidationIssue[]
   applying: boolean
 }>()
 
 const emit = defineEmits<{
-  'update:draft': [value: JsonObject]
-  'update:json-text': [value: string]
+  'update:draft': [value: JsonObject, stamp: UserDataDraftWriteStamp]
+  'update:json-text': [value: string, stamp: UserDataDraftWriteStamp]
   'validation-change': [issues: UserDataValidationIssue[]]
   'request-mode': [mode: EditorMode]
   apply: []
@@ -39,6 +44,7 @@ const formTab = ref<HTMLButtonElement | null>(null)
 const jsonTab = ref<HTMLButtonElement | null>(null)
 const inspectorTitleId = `${useId()}-user-data-title`
 let latestLocalDraft: JsonObject | null = null
+let activeDraftRevision = props.draftRevision
 let focusRequestSequence = 0
 let pendingFocusRequest: {
   mode: EditorMode
@@ -94,25 +100,59 @@ function handleValidation(nextIssues: UserDataValidationIssue[]): void {
   emit('validation-change', nextIssues)
 }
 
-function handleFormChange(value: JsonObject): void {
+function localWriteStamp(
+  stamp: UserDataEditStamp,
+): UserDataDraftWriteStamp | null {
+  if (props.selection === null) {
+    return null
+  }
+  return {
+    ...stamp,
+    modelId: props.selection.modelId,
+    objectUuid: props.selection.uuid,
+  }
+}
+
+function handleFormChange(
+  value: JsonObject,
+  editStamp: UserDataEditStamp,
+): void {
+  const stamp = localWriteStamp(editStamp)
+  if (stamp === null) {
+    return
+  }
   const localSnapshot = userDataCodec.clone(value)
   const jsonSnapshot = JSON.stringify(localSnapshot, null, 2)
   locallyChanged.value = true
   latestLocalDraft = localSnapshot
-  emit('update:draft', userDataCodec.clone(localSnapshot))
-  emit('update:json-text', jsonSnapshot)
+  emit('update:draft', userDataCodec.clone(localSnapshot), { ...stamp })
+  emit('update:json-text', jsonSnapshot, { ...stamp })
 }
 
-function handleJsonText(value: string): void {
+function handleJsonText(
+  value: string,
+  editStamp: UserDataEditStamp,
+): void {
+  const stamp = localWriteStamp(editStamp)
+  if (stamp === null) {
+    return
+  }
   locallyChanged.value = true
-  emit('update:json-text', value)
+  emit('update:json-text', value, stamp)
 }
 
-function handleJsonChange(value: JsonObject): void {
+function handleJsonChange(
+  value: JsonObject,
+  editStamp: UserDataEditStamp,
+): void {
+  const stamp = localWriteStamp(editStamp)
+  if (stamp === null) {
+    return
+  }
   const localSnapshot = userDataCodec.clone(value)
   locallyChanged.value = true
   latestLocalDraft = localSnapshot
-  emit('update:draft', userDataCodec.clone(localSnapshot))
+  emit('update:draft', userDataCodec.clone(localSnapshot), stamp)
 }
 
 function clearPendingFocusRequest(): void {
@@ -177,6 +217,7 @@ function cancelDraft(): void {
 }
 
 watch(selectionKey, () => {
+  activeDraftRevision = props.draftRevision
   locallyChanged.value = false
   localIssues.value = []
   switchBlocked.value = false
@@ -184,6 +225,21 @@ watch(selectionKey, () => {
   clearPendingFocusRequest()
   emit('validation-change', [])
 })
+
+watch(
+  () => props.draftRevision,
+  (draftRevision) => {
+    if (draftRevision <= activeDraftRevision) {
+      return
+    }
+
+    activeDraftRevision = draftRevision
+    locallyChanged.value = false
+    localIssues.value = []
+    switchBlocked.value = false
+    latestLocalDraft = null
+  },
+)
 
 watch(
   () => props.mode,
@@ -213,6 +269,10 @@ watch(
       props.validationIssues,
     ] as const,
   () => {
+    if (props.draftRevision < activeDraftRevision) {
+      return
+    }
+
     if (
       !locallyChanged.value ||
       hasBlockingIssue.value ||
@@ -360,6 +420,7 @@ watch(
           :model-value="editableDraft"
           :selection-key="selectionKey"
           :reset-generation="editResetGeneration"
+          :sync-revision="draftRevision"
           @change="handleFormChange"
           @validation-change="handleValidation"
         />
@@ -375,6 +436,7 @@ watch(
           :model-value="jsonText"
           :selection-key="selectionKey"
           :reset-generation="editResetGeneration"
+          :sync-revision="draftRevision"
           @update:model-value="handleJsonText"
           @change="handleJsonChange"
           @validation-change="handleValidation"

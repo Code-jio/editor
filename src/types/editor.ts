@@ -179,6 +179,16 @@ export interface SelectedObjectDto {
   hierarchyPath: string
 }
 
+export interface UserDataEditStamp {
+  draftRevision: number
+  sequence: number
+}
+
+export interface UserDataDraftWriteStamp extends UserDataEditStamp {
+  modelId: ModelId
+  objectUuid: ObjectUuid
+}
+
 export interface UserDataUpdateResult {
   changed: boolean
   modelId: ModelId

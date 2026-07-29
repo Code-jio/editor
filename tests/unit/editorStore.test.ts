@@ -20,6 +20,7 @@ import type {
   QueueItemId,
   SceneTreeNodeDto,
   SelectedObjectDto,
+  UserDataDraftWriteStamp,
 } from '@/types/editor'
 import type { UserDataValidationIssue } from '@/types/errors'
 import { projectSceneTree } from '@/utils/sceneTree'
@@ -258,6 +259,105 @@ describe('editor DTO store', () => {
     expect(store.hasDraftChanges).toBe(false)
   })
 
+  it('advances the authority revision while local draft writes preserve it', () => {
+    const store = useEditorStore()
+    const revisions = [store.userDataDraftRevision]
+    store.setModels([createSummary('model-a')])
+
+    store.setSelection(createSelection())
+    revisions.push(store.userDataDraftRevision)
+    store.setDraftState({
+      baseline: { owner: 'Ada' },
+      draft: { owner: 'Grace' },
+      jsonText: '{"owner":"Grace"}',
+      editorMode: 'form',
+      dirty: true,
+      validationIssues: [],
+    })
+    revisions.push(store.userDataDraftRevision)
+    const localStamp = (sequence: number): UserDataDraftWriteStamp => ({
+      draftRevision: store.userDataDraftRevision,
+      sequence,
+      modelId: asModelId('model-a'),
+      objectUuid: asObjectUuid('object-model-a'),
+    })
+    store.setLocalDraftState({
+      baseline: { owner: 'Ada' },
+      draft: { owner: 'Lin' },
+      jsonText: '{"owner":"Lin"}',
+      editorMode: 'form',
+      dirty: true,
+      validationIssues: [],
+    }, localStamp(1))
+    revisions.push(store.userDataDraftRevision)
+    store.setLocalDraftState({
+      baseline: { owner: 'Ada' },
+      draft: { owner: 'Lin' },
+      jsonText: '{"owner":"Lin"}',
+      editorMode: 'json',
+      dirty: true,
+      validationIssues: [],
+    }, localStamp(2))
+    revisions.push(store.userDataDraftRevision)
+    store.resetDraft()
+    revisions.push(store.userDataDraftRevision)
+
+    expect(revisions).toEqual([0, 1, 2, 2, 2, 3])
+  })
+
+  it('rejects stale, wrong-selection, and pre-authority local draft writes', () => {
+    const store = useEditorStore()
+    store.setModels([createSummary('model-a')])
+    store.setSelection(createSelection())
+    store.setDraftState({
+      baseline: { owner: 'Ada' },
+      draft: { owner: 'Ada' },
+      jsonText: '{"owner":"Ada"}',
+      editorMode: 'form',
+      dirty: false,
+      validationIssues: [],
+    })
+    const authorityRevision = store.userDataDraftRevision
+    const stamp = (
+      sequence: number,
+      overrides: Partial<UserDataDraftWriteStamp> = {},
+    ): UserDataDraftWriteStamp => ({
+      draftRevision: authorityRevision,
+      sequence,
+      modelId: asModelId('model-a'),
+      objectUuid: asObjectUuid('object-model-a'),
+      ...overrides,
+    })
+    const localState = (owner: string) => ({
+      baseline: { owner: 'Ada' },
+      draft: { owner },
+      jsonText: JSON.stringify({ owner }),
+      editorMode: 'form' as const,
+      dirty: true,
+      validationIssues: [],
+    })
+
+    expect(store.setLocalDraftState(localState('Grace'), stamp(2))).toBe(true)
+    expect(store.setLocalDraftState(localState('stale'), stamp(1))).toBe(false)
+    expect(
+      store.setLocalDraftState(
+        localState('wrong object'),
+        stamp(3, { objectUuid: asObjectUuid('object-b') }),
+      ),
+    ).toBe(false)
+    expect(store.userDataDraft).toEqual({ owner: 'Grace' })
+    expect(store.userDataDraftRevision).toBe(authorityRevision)
+
+    store.setDraftState({
+      ...localState('Authority'),
+      baseline: { owner: 'Authority' },
+      dirty: false,
+    })
+    expect(store.userDataDraftRevision).toBe(authorityRevision + 1)
+    expect(store.setLocalDraftState(localState('late'), stamp(3))).toBe(false)
+    expect(store.userDataDraft).toEqual({ owner: 'Authority' })
+  })
+
   it('deep-clones baseline and draft JSON without retaining shared nested references', () => {
     const store = useEditorStore()
     const sharedNested = {
@@ -302,13 +402,37 @@ describe('editor DTO store', () => {
 
   it('deep-clones structured draft updates', () => {
     const store = useEditorStore()
+    store.setModels([createSummary('model-a')])
+    store.setSelection(createSelection())
+    store.setDraftState({
+      baseline: {},
+      draft: {},
+      jsonText: '{}',
+      editorMode: 'form',
+      dirty: false,
+      validationIssues: [],
+    })
     const structuredDraft = {
       nested: {
         values: ['before'],
       },
     }
 
-    store.setStructuredDraft(structuredDraft, true)
+    expect(
+      store.setLocalDraftState({
+        baseline: {},
+        draft: structuredDraft,
+        jsonText: JSON.stringify(structuredDraft),
+        editorMode: 'form',
+        dirty: true,
+        validationIssues: [],
+      }, {
+        draftRevision: store.userDataDraftRevision,
+        sequence: 1,
+        modelId: asModelId('model-a'),
+        objectUuid: asObjectUuid('object-model-a'),
+      }),
+    ).toBe(true)
     structuredDraft.nested.values[0] = 'after'
 
     expect(store.userDataDraft).toEqual({

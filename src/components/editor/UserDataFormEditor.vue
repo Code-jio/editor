@@ -5,7 +5,12 @@ import type {
   UserDataValidationCode,
   UserDataValidationIssue,
 } from '@/types/errors'
+import type { UserDataEditStamp } from '@/types/editor'
 import type { JsonObject, JsonValue } from '@/types/json'
+import {
+  contentFingerprint,
+  recordBoundedFingerprint,
+} from '@/utils/contentFingerprint'
 import { userDataCodec } from '@/utils/userDataCodec'
 
 type FieldKind = 'string' | 'number' | 'boolean' | 'null' | 'json'
@@ -25,6 +30,7 @@ const props = withDefaults(
     modelValue: JsonObject
     selectionKey: string
     resetGeneration: number
+    syncRevision: number
     readonly?: boolean
   }>(),
   {
@@ -33,7 +39,7 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  change: [value: JsonObject]
+  change: [value: JsonObject, stamp: UserDataEditStamp]
   'validation-change': [issues: UserDataValidationIssue[]]
 }>()
 
@@ -41,22 +47,69 @@ const componentId = useId()
 let rowSequence = 0
 let activeSelectionKey = props.selectionKey
 let activeResetGeneration = props.resetGeneration
+let activeSyncRevision = props.syncRevision
 let localSequence = 0
 let latestLocalSequence = 0
 let latestAcknowledgedSequence = 0
-let signatureHistory = new Map<string, number>()
+let revisionSealed = false
+const signatureHistory = new Map<string, number>()
 
-function resetAcknowledgementHistory(): void {
+function resetAcknowledgementHistory(
+  syncRevision: number,
+  sealRevision = false,
+): void {
+  activeSyncRevision = syncRevision
   localSequence = 0
   latestLocalSequence = 0
   latestAcknowledgedSequence = 0
-  signatureHistory = new Map()
+  revisionSealed = sealRevision
+  signatureHistory.clear()
 }
 
-function recordLocalSignature(signature: string): void {
+function recordLocalSignature(signature: string): UserDataEditStamp {
   localSequence += 1
   latestLocalSequence = localSequence
-  signatureHistory.set(signature, localSequence)
+  revisionSealed = false
+  recordBoundedFingerprint(signatureHistory, signature, localSequence)
+  return {
+    draftRevision: activeSyncRevision,
+    sequence: localSequence,
+  }
+}
+
+function shouldAcceptSynchronizedValue(
+  signature: string,
+  syncRevision: number,
+): boolean {
+  if (syncRevision < activeSyncRevision) {
+    return false
+  }
+
+  if (syncRevision > activeSyncRevision) {
+    resetAcknowledgementHistory(syncRevision, true)
+    return true
+  }
+
+  if (signatureHistory.size > 0) {
+    const acknowledgementSequence = signatureHistory.get(
+      contentFingerprint(signature),
+    )
+
+    if (
+      acknowledgementSequence === undefined ||
+      acknowledgementSequence < latestLocalSequence ||
+      acknowledgementSequence < latestAcknowledgedSequence
+    ) {
+      return false
+    }
+
+    latestAcknowledgedSequence = acknowledgementSequence
+    signatureHistory.clear()
+    revisionSealed = true
+    return true
+  }
+
+  return !revisionSealed
 }
 
 function nextRowId(): string {
@@ -250,8 +303,8 @@ function commitRows(): void {
 
   const normalized = userDataCodec.normalize(candidate)
   const signature = JSON.stringify(normalized)
-  recordLocalSignature(signature)
-  emit('change', normalized)
+  const stamp = recordLocalSignature(signature)
+  emit('change', normalized, stamp)
 }
 
 function addField(): void {
@@ -303,9 +356,10 @@ watch(
     [
       props.selectionKey,
       props.resetGeneration,
+      props.syncRevision,
       props.modelValue,
     ] as const,
-  ([selectionKey, resetGeneration, value]) => {
+  ([selectionKey, resetGeneration, syncRevision, value]) => {
     const normalized = normalizeOrEmpty(value)
     const signature = JSON.stringify(normalized)
 
@@ -315,26 +369,16 @@ watch(
     ) {
       activeSelectionKey = selectionKey
       activeResetGeneration = resetGeneration
-      resetAcknowledgementHistory()
+      resetAcknowledgementHistory(syncRevision, true)
       rows.value = rowsFromValue(normalized)
       emitIssues([])
       return
     }
 
-    const acknowledgementSequence = signatureHistory.get(signature)
-    if (
-      acknowledgementSequence !== undefined &&
-      (acknowledgementSequence < latestLocalSequence ||
-        acknowledgementSequence < latestAcknowledgedSequence)
-    ) {
+    if (!shouldAcceptSynchronizedValue(signature, syncRevision)) {
       return
     }
-    if (acknowledgementSequence !== undefined) {
-      latestAcknowledgedSequence = Math.max(
-        latestAcknowledgedSequence,
-        acknowledgementSequence,
-      )
-    }
+
     rows.value = rowsFromValue(normalized, rows.value)
     emitIssues([])
   },

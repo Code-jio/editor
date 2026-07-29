@@ -1,8 +1,16 @@
+import { createPinia, setActivePinia } from 'pinia'
 import { mount, type DOMWrapper, type VueWrapper } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 
+import UserDataFormEditor from '@/components/editor/UserDataFormEditor.vue'
 import UserDataInspector from '@/components/editor/UserDataInspector.vue'
-import type { SelectedObjectDto } from '@/types/editor'
+import UserDataJsonEditor from '@/components/editor/UserDataJsonEditor.vue'
+import { useEditorStore } from '@/stores/editorStore'
+import type {
+  ModelSummaryDto,
+  SelectedObjectDto,
+  UserDataDraftWriteStamp,
+} from '@/types/editor'
 import type { JsonObject } from '@/types/json'
 
 const selection: SelectedObjectDto = {
@@ -17,6 +25,28 @@ const baseline: JsonObject = {
   label: 'Housing',
   count: 2,
   enabled: true,
+}
+
+function modelSummary(): ModelSummaryDto {
+  return {
+    modelId: selection.modelId,
+    sourceName: 'machine.glb',
+    format: 'glb',
+    displayName: 'machine.glb',
+    rootUuid: selection.uuid,
+    statistics: {
+      nodeCount: 1,
+      meshCount: 1,
+      triangleCount: 12,
+      materialCount: 1,
+      textureCount: 0,
+      animationCount: 0,
+    },
+    warningCount: 0,
+    contentRevision: 0,
+    exportedRevision: 0,
+    isDirty: false,
+  }
 }
 
 function mountInspector(
@@ -34,6 +64,7 @@ function mountInspector(
       dirty: false,
       validationIssues: [],
       applying: false,
+      draftRevision: 1,
       ...overrides,
     },
   })
@@ -435,7 +466,15 @@ describe('UserDataInspector', () => {
     await rowByKey(wrapper, 'name')
       .find('[data-testid="scalar-string"]')
       .setValue('pending')
+    const cancelledPending = latestDraft(wrapper)
     await wrapper.find('[data-testid="cancel"]').trigger('click')
+    expect(
+      (rowByKey(wrapper, 'name').find(
+        '[data-testid="scalar-string"]',
+      ).element as HTMLInputElement).value,
+    ).toBe('b')
+
+    await wrapper.setProps({ draft: cancelledPending })
     expect(
       (rowByKey(wrapper, 'name').find(
         '[data-testid="scalar-string"]',
@@ -445,6 +484,7 @@ describe('UserDataInspector', () => {
     await wrapper.setProps({
       draft: { name: 'external' },
       baseline: { name: 'external' },
+      draftRevision: 2,
     })
     expect(
       (rowByKey(wrapper, 'name').find(
@@ -501,10 +541,19 @@ describe('UserDataInspector', () => {
     await wrapper
       .find('[data-testid="json-editor"]')
       .setValue('{"name":"pending"}')
+    const cancelledPending = wrapper
+      .emitted('update:json-text')
+      ?.at(-1)?.[0] as string
     await wrapper.find('[data-testid="cancel"]').trigger('click')
     expect(editorValue()).toBe('{"name":"b"}')
 
-    await wrapper.setProps({ jsonText: '{"name":"external"}' })
+    await wrapper.setProps({ jsonText: cancelledPending })
+    expect(editorValue()).toBe('{"name":"b"}')
+
+    await wrapper.setProps({
+      jsonText: '{"name":"external"}',
+      draftRevision: 2,
+    })
     expect(editorValue()).toBe('{"name":"external"}')
   })
 
@@ -520,6 +569,7 @@ describe('UserDataInspector', () => {
         dirty: false,
         validationIssues: [],
         applying: false,
+        draftRevision: 1,
         'onUpdate:draft': (value: Record<string, unknown>) => {
           value.listenerInjected = true
         },
@@ -621,6 +671,385 @@ describe('UserDataInspector', () => {
       'disabled',
     )
     expect(wrapper.text()).toContain('No unapplied changes.')
+  })
+
+  it('rejects an older local form acknowledgement that reaches the Store after a newer edit', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useEditorStore(pinia)
+    store.setModels([modelSummary()])
+    store.setSelection(selection)
+    store.setDraftState({
+      baseline: { name: 'a' },
+      draft: { name: 'a' },
+      jsonText: '{"name":"a"}',
+      editorMode: 'form',
+      dirty: false,
+      validationIssues: [],
+    })
+    const authorityRevision = store.userDataDraftRevision
+    const pendingWrites: Array<{
+      draft: JsonObject
+      stamp: UserDataDraftWriteStamp
+    }> = []
+    const wrapper = mount(UserDataInspector, {
+      attachTo: document.body,
+      props: {
+        selection: store.selectedObjectSummary,
+        isVirtualRoot: false,
+        draft: store.userDataDraft,
+        baseline: store.userDataBaseline,
+        jsonText: store.userDataJsonText,
+        mode: store.userDataEditorMode,
+        dirty: store.userDataDraftDirty,
+        draftRevision: store.userDataDraftRevision,
+        validationIssues: store.validationIssues,
+        applying: store.operationFlags.isApplyingDraft,
+        'onUpdate:draft': (
+          value: JsonObject,
+          stamp: UserDataDraftWriteStamp,
+        ) => {
+          pendingWrites.push({ draft: value, stamp })
+        },
+      },
+    })
+
+    await rowByKey(wrapper, 'name')
+      .find('[data-testid="scalar-string"]')
+      .setValue('b')
+    await rowByKey(wrapper, 'name')
+      .find('[data-testid="scalar-string"]')
+      .setValue('c')
+    expect(pendingWrites).toHaveLength(2)
+    expect(pendingWrites.map((write) => write.stamp)).toEqual([
+      {
+        draftRevision: authorityRevision,
+        sequence: 1,
+        modelId: selection.modelId,
+        objectUuid: selection.uuid,
+      },
+      {
+        draftRevision: authorityRevision,
+        sequence: 2,
+        modelId: selection.modelId,
+        objectUuid: selection.uuid,
+      },
+    ])
+    expect(
+      wrapper.emitted('update:json-text')?.at(-1)?.[1],
+    ).toEqual(pendingWrites[1]!.stamp)
+
+    const commitWrite = (
+      write: (typeof pendingWrites)[number],
+    ): boolean =>
+      store.setLocalDraftState({
+        baseline: { name: 'a' },
+        draft: write.draft,
+        jsonText: JSON.stringify(write.draft),
+        editorMode: 'form',
+        dirty: true,
+        validationIssues: [],
+      }, write.stamp)
+
+    expect(commitWrite(pendingWrites[1]!)).toBe(true)
+    await wrapper.setProps({
+      draft: store.userDataDraft,
+      jsonText: store.userDataJsonText,
+      dirty: store.userDataDraftDirty,
+      draftRevision: store.userDataDraftRevision,
+      validationIssues: store.validationIssues,
+    })
+    expect(commitWrite(pendingWrites[0]!)).toBe(false)
+    await wrapper.setProps({
+      draft: store.userDataDraft,
+      jsonText: store.userDataJsonText,
+      dirty: store.userDataDraftDirty,
+      draftRevision: store.userDataDraftRevision,
+      validationIssues: store.validationIssues,
+    })
+
+    expect(store.userDataDraft).toEqual({ name: 'c' })
+    expect(store.userDataDraftRevision).toBe(authorityRevision)
+    expect(
+      (rowByKey(wrapper, 'name').find(
+        '[data-testid="scalar-string"]',
+      ).element as HTMLInputElement).value,
+    ).toBe('c')
+  })
+
+  it('rejects an older local JSON acknowledgement that reaches the Store after a newer edit', async () => {
+    const pinia = createPinia()
+    setActivePinia(pinia)
+    const store = useEditorStore(pinia)
+    store.setModels([modelSummary()])
+    store.setSelection(selection)
+    store.setDraftState({
+      baseline: { name: 'a' },
+      draft: { name: 'a' },
+      jsonText: '{"name":"a"}',
+      editorMode: 'json',
+      dirty: false,
+      validationIssues: [],
+    })
+    const authorityRevision = store.userDataDraftRevision
+    const pendingWrites: Array<{
+      jsonText: string
+      stamp: UserDataDraftWriteStamp
+    }> = []
+    const wrapper = mount(UserDataInspector, {
+      attachTo: document.body,
+      props: {
+        selection: store.selectedObjectSummary,
+        isVirtualRoot: false,
+        draft: store.userDataDraft,
+        baseline: store.userDataBaseline,
+        jsonText: store.userDataJsonText,
+        mode: store.userDataEditorMode,
+        dirty: store.userDataDraftDirty,
+        draftRevision: store.userDataDraftRevision,
+        validationIssues: store.validationIssues,
+        applying: store.operationFlags.isApplyingDraft,
+        'onUpdate:json-text': (
+          jsonText: string,
+          stamp: UserDataDraftWriteStamp,
+        ) => {
+          pendingWrites.push({ jsonText, stamp })
+        },
+      },
+    })
+    const editor = wrapper.find('[data-testid="json-editor"]')
+
+    await editor.setValue('{"name":"b"}')
+    await editor.setValue('{"name":"c"}')
+    expect(pendingWrites).toHaveLength(2)
+    expect(pendingWrites.map((write) => write.stamp)).toEqual([
+      {
+        draftRevision: authorityRevision,
+        sequence: 1,
+        modelId: selection.modelId,
+        objectUuid: selection.uuid,
+      },
+      {
+        draftRevision: authorityRevision,
+        sequence: 2,
+        modelId: selection.modelId,
+        objectUuid: selection.uuid,
+      },
+    ])
+    expect(
+      wrapper.emitted('update:draft')?.at(-1)?.[1],
+    ).toEqual(pendingWrites[1]!.stamp)
+
+    const commitWrite = (
+      write: (typeof pendingWrites)[number],
+    ): boolean => {
+      const draft = JSON.parse(write.jsonText) as JsonObject
+      return store.setLocalDraftState({
+        baseline: { name: 'a' },
+        draft,
+        jsonText: write.jsonText,
+        editorMode: 'json',
+        dirty: true,
+        validationIssues: [],
+      }, write.stamp)
+    }
+
+    expect(commitWrite(pendingWrites[1]!)).toBe(true)
+    await wrapper.setProps({
+      draft: store.userDataDraft,
+      jsonText: store.userDataJsonText,
+      dirty: store.userDataDraftDirty,
+      draftRevision: store.userDataDraftRevision,
+      validationIssues: store.validationIssues,
+    })
+    expect(commitWrite(pendingWrites[0]!)).toBe(false)
+    await wrapper.setProps({
+      draft: store.userDataDraft,
+      jsonText: store.userDataJsonText,
+      dirty: store.userDataDraftDirty,
+      draftRevision: store.userDataDraftRevision,
+      validationIssues: store.validationIssues,
+    })
+
+    expect(store.userDataDraft).toEqual({ name: 'c' })
+    expect(store.userDataJsonText).toBe('{"name":"c"}')
+    expect(store.userDataDraftRevision).toBe(authorityRevision)
+    expect(
+      (wrapper.find('[data-testid="json-editor"]')
+        .element as HTMLTextAreaElement).value,
+    ).toBe('{"name":"c"}')
+  })
+
+  it('accepts higher-revision authority while rejecting lower-revision stale acknowledgements', async () => {
+    const wrapper = mountInspector({
+      draft: { name: 'a' },
+      baseline: { name: 'a' },
+      jsonText: '{"name":"a"}',
+      draftRevision: 10,
+    })
+    const input = rowByKey(wrapper, 'name').find(
+      '[data-testid="scalar-string"]',
+    )
+
+    await input.setValue('b')
+    const first = latestDraft(wrapper)
+    await input.setValue('c')
+    const latest = latestDraft(wrapper)
+
+    await wrapper.setProps({
+      draft: first,
+      draftRevision: 9,
+    })
+    expect(
+      (rowByKey(wrapper, 'name').find(
+        '[data-testid="scalar-string"]',
+      ).element as HTMLInputElement).value,
+    ).toBe('c')
+
+    await wrapper.setProps({
+      draft: latest,
+      draftRevision: 11,
+    })
+    await wrapper.setProps({
+      draft: first,
+      baseline: first,
+      jsonText: '{"name":"b"}',
+      dirty: false,
+      draftRevision: 12,
+    })
+    expect(
+      (rowByKey(wrapper, 'name').find(
+        '[data-testid="scalar-string"]',
+      ).element as HTMLInputElement).value,
+    ).toBe('b')
+    expect(wrapper.text()).toContain('No unapplied changes.')
+
+    const jsonWrapper = mountInspector({
+      mode: 'json',
+      draft: { name: 'a' },
+      baseline: { name: 'a' },
+      jsonText: '{"name":"a"}',
+      draftRevision: 20,
+    })
+    const textarea = jsonWrapper.find('[data-testid="json-editor"]')
+
+    await textarea.setValue('{"name":"b"}')
+    const firstText = jsonWrapper.emitted('update:json-text')?.at(-1)?.[0]
+    await textarea.setValue('{"name":"c"}')
+    const latestText = jsonWrapper.emitted('update:json-text')?.at(-1)?.[0]
+
+    await jsonWrapper.setProps({
+      jsonText: firstText as string,
+      draftRevision: 19,
+    })
+    expect(
+      (jsonWrapper.find('[data-testid="json-editor"]')
+        .element as HTMLTextAreaElement).value,
+    ).toBe('{"name":"c"}')
+
+    await jsonWrapper.setProps({
+      jsonText: latestText as string,
+      draftRevision: 21,
+    })
+    await jsonWrapper.setProps({
+      draft: first,
+      baseline: first,
+      jsonText: firstText as string,
+      dirty: false,
+      draftRevision: 22,
+    })
+    expect(
+      (jsonWrapper.find('[data-testid="json-editor"]')
+        .element as HTMLTextAreaElement).value,
+    ).toBe('{"name":"b"}')
+    expect(jsonWrapper.text()).toContain('No unapplied changes.')
+  })
+
+  it('bounds large acknowledgement histories and evicts them after the latest acknowledgement', async () => {
+    const largeValue = 'x'.repeat(128 * 1024)
+    const formWrapper = mount(UserDataFormEditor, {
+      props: {
+        modelValue: { value: 'initial' },
+        selectionKey: 'model-1/object-1',
+        resetGeneration: 0,
+        syncRevision: 1,
+      },
+    })
+    const formSetup = (
+      formWrapper.vm.$ as unknown as {
+        setupState: {
+          recordLocalSignature: (signature: string) => void
+          signatureHistory: Map<string, number>
+        }
+      }
+    ).setupState
+    let latestSignature = ''
+
+    for (let index = 0; index < 1_000; index += 1) {
+      latestSignature = JSON.stringify({
+        value: `${index}:${largeValue}`,
+      })
+      formSetup.recordLocalSignature(latestSignature)
+    }
+
+    expect(formSetup.signatureHistory.size).toBeLessThanOrEqual(64)
+    expect(
+      [...formSetup.signatureHistory.keys()].every(
+        (fingerprint) => fingerprint.length <= 64,
+      ),
+    ).toBe(true)
+    const formSequenceBeforeRepeat = Math.max(
+      ...formSetup.signatureHistory.values(),
+    )
+    formSetup.recordLocalSignature(latestSignature)
+    expect(Math.max(...formSetup.signatureHistory.values())).toBe(
+      formSequenceBeforeRepeat + 1,
+    )
+    await formWrapper.setProps({
+      modelValue: JSON.parse(latestSignature) as JsonObject,
+    })
+    expect(formSetup.signatureHistory.size).toBe(0)
+
+    const jsonWrapper = mount(UserDataJsonEditor, {
+      props: {
+        modelValue: '{"value":"initial"}',
+        selectionKey: 'model-1/object-1',
+        resetGeneration: 0,
+        syncRevision: 1,
+      },
+    })
+    const jsonSetup = (
+      jsonWrapper.vm.$ as unknown as {
+        setupState: {
+          recordLocalText: (value: string) => void
+          textHistory: Map<string, number>
+        }
+      }
+    ).setupState
+    let latestText = ''
+
+    for (let index = 0; index < 1_000; index += 1) {
+      latestText = `{"value":"${index}:${largeValue}"}`
+      jsonSetup.recordLocalText(latestText)
+    }
+
+    expect(jsonSetup.textHistory.size).toBeLessThanOrEqual(64)
+    expect(
+      [...jsonSetup.textHistory.keys()].every(
+        (fingerprint) => fingerprint.length <= 64,
+      ),
+    ).toBe(true)
+    const jsonSequenceBeforeRepeat = Math.max(
+      ...jsonSetup.textHistory.values(),
+    )
+    jsonSetup.recordLocalText(latestText)
+    expect(Math.max(...jsonSetup.textHistory.values())).toBe(
+      jsonSequenceBeforeRepeat + 1,
+    )
+    await jsonWrapper.setProps({
+      modelValue: latestText,
+    })
+    expect(jsonSetup.textHistory.size).toBe(0)
   })
 
   it('preserves invalid local form JSON and blocks switching to JSON mode', async () => {
