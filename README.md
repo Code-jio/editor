@@ -28,6 +28,33 @@ pnpm dev
 然后在桌面浏览器打开 Vite 输出的本地地址。编辑器要求窗口宽度至少为
 800px；1024px 以下使用单侧栏紧凑模式。
 
+## 在线部署
+
+生产站点通过 GitHub Actions 自动部署到 GitHub Pages：
+
+```text
+https://code-jio.github.io/editor/
+```
+
+推送到 `codex/model-editor` 分支时，工作流会执行完整质量检查、使用
+`/editor/` 作为生产资源基础路径构建 `dist/`，然后发布到 GitHub Pages。
+其他内部工作分支不会触发生产部署。
+
+首次启用时，在 GitHub 仓库的 `Settings → Pages` 中将
+`Build and deployment → Source` 设置为 `GitHub Actions`。此后也可以在
+仓库的 `Actions` 页面手动运行 `Deploy GitHub Pages` 工作流。
+
+在本地验证 Pages 构建：
+
+```powershell
+$env:DEPLOY_BASE_PATH = '/editor/'
+pnpm build
+pnpm preview
+```
+
+然后访问 `http://localhost:4173/editor/`。如果仓库名称发生变化，需要同步修改
+工作流中的 `DEPLOY_BASE_PATH`。
+
 ## 使用流程
 
 1. 将模型和同批次依赖文件一起拖入中央区域，或点击“加载模型”；
