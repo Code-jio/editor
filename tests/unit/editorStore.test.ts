@@ -335,6 +335,16 @@ describe('editor DTO store', () => {
     const sourceTree = createDeepSceneTree(5_000)
     const sourceRoot = sourceTree[0]
     const sourceLeaf = getDeepestSceneTreeNode(sourceTree)
+    sourceRoot!.sourceFormat = 'glb'
+    sourceRoot!.sourceByteLength = 2_048
+    sourceRoot!.modelStatistics = {
+      nodeCount: 5_000,
+      meshCount: 12,
+      triangleCount: 25_000,
+      materialCount: 4,
+      textureCount: 3,
+      animationCount: 1,
+    }
 
     try {
       store.setSceneTree(sourceTree)
@@ -346,6 +356,7 @@ describe('editor DTO store', () => {
 
     sourceRoot!.label = 'mutated root'
     sourceLeaf!.label = 'mutated leaf'
+    sourceRoot!.modelStatistics!.nodeCount = 1
     let storedLeaf: SceneTreeNodeDto | undefined
 
     try {
@@ -357,6 +368,11 @@ describe('editor DTO store', () => {
     }
 
     expect(store.sceneTree[0]?.label).toBe('Node 0')
+    expect(store.sceneTree[0]?.sourceByteLength).toBe(2_048)
+    expect(store.sceneTree[0]?.modelStatistics?.nodeCount).toBe(5_000)
+    expect(store.sceneTree[0]?.modelStatistics).not.toBe(
+      sourceRoot!.modelStatistics,
+    )
     expect(storedLeaf?.label).toBe('Node 4999')
     expect(store.sceneTree[0] !== sourceRoot).toBe(true)
     expect(storedLeaf !== sourceLeaf).toBe(true)

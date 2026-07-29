@@ -291,6 +291,10 @@ function cloneJsonObject(source: JsonObject): JsonObject {
 function cloneSceneTreeNode(source: SceneTreeNodeDto): SceneTreeNodeDto {
   return {
     ...source,
+    modelStatistics:
+      source.modelStatistics === undefined
+        ? undefined
+        : { ...source.modelStatistics },
     children: [],
   }
 }

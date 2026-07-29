@@ -197,6 +197,44 @@ describe('SceneTreePanel', () => {
     expect(nodes).toEqual(snapshot)
   })
 
+  it('shows model-root format and size with accessible per-model statistics', () => {
+    const modelRoot = Object.assign(
+      objectNode('model-root', {
+        label: 'Assembly',
+        isModelRoot: true,
+        sourceName: 'assembly.obj',
+        objectType: 'Group',
+      }),
+      {
+        sourceFormat: 'obj' as const,
+        sourceByteLength: 1_536,
+        modelStatistics: {
+          nodeCount: 12,
+          meshCount: 6,
+          triangleCount: 45_678,
+          materialCount: 4,
+          textureCount: 3,
+          animationCount: 0,
+        },
+      },
+    )
+    const wrapper = mount(SceneTreePanel, {
+      props: {
+        nodes: scene([modelRoot]),
+        selectedKey: null,
+      },
+    })
+    const row = wrapper.get('[data-tree-key="model-root"]')
+    const details = row.get('[data-model-details]')
+
+    expect(row.text()).toContain('OBJ')
+    expect(row.text()).toContain('1.5 KB')
+    expect(details.attributes('aria-label')).toContain('节点 12')
+    expect(details.attributes('aria-label')).toContain('三角面 45,678')
+    expect(details.attributes('aria-label')).toContain('材质 4')
+    expect(details.attributes('aria-label')).toContain('纹理 3')
+  })
+
   it('keeps matching ancestors visible and emits controlled search changes', async () => {
     const wrapper = mount(SceneTreePanel, {
       attachTo: document.body,

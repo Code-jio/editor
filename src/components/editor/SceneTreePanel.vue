@@ -481,6 +481,60 @@ function getVirtualNodeStyle(node: SceneTreeNodeDto): {
   }
 }
 
+const numberFormatter = new Intl.NumberFormat('zh-CN')
+
+function formatSourceBytes(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`
+  }
+
+  const units = ['KB', 'MB', 'GB']
+  let value = bytes / 1024
+  let unitIndex = 0
+
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024
+    unitIndex += 1
+  }
+
+  return `${value.toFixed(value >= 100 ? 0 : 1)} ${units[unitIndex]}`
+}
+
+function modelDetailsLabel(node: SceneTreeNodeDto): string {
+  const statistics = node.modelStatistics
+
+  if (
+    node.sourceFormat === undefined
+    || node.sourceByteLength === undefined
+    || statistics === undefined
+  ) {
+    return ''
+  }
+
+  return [
+    `格式 ${node.sourceFormat.toUpperCase()}`,
+    `文件大小 ${formatSourceBytes(node.sourceByteLength)}`,
+    `节点 ${numberFormatter.format(statistics.nodeCount)}`,
+    `三角面 ${numberFormatter.format(statistics.triangleCount)}`,
+    `材质 ${numberFormatter.format(statistics.materialCount)}`,
+    `纹理 ${numberFormatter.format(statistics.textureCount)}`,
+  ].join('，')
+}
+
+function compactModelDetails(node: SceneTreeNodeDto): string {
+  if (
+    node.sourceFormat === undefined
+    || node.sourceByteLength === undefined
+  ) {
+    return ''
+  }
+
+  return [
+    node.sourceFormat.toUpperCase(),
+    formatSourceBytes(node.sourceByteLength),
+  ].join(' · ')
+}
+
 watch(
   () => props.expandedKeys,
   (keys) => {
@@ -654,6 +708,21 @@ onBeforeUnmount(() => {
             >
               {{ data.sourceName }}
             </span>
+            <span
+              v-if="
+                data.isModelRoot
+                  && data.sourceFormat
+                  && data.sourceByteLength !== undefined
+                  && data.modelStatistics
+              "
+              class="scene-tree-node__model-details"
+              data-model-details
+              tabindex="0"
+              :aria-label="modelDetailsLabel(data)"
+              :title="modelDetailsLabel(data)"
+            >
+              {{ compactModelDetails(data) }}
+            </span>
             <button
               v-if="data.isModelRoot && data.modelId"
               type="button"
@@ -720,6 +789,21 @@ onBeforeUnmount(() => {
               class="scene-tree-node__source"
             >
               {{ data.sourceName }}
+            </span>
+            <span
+              v-if="
+                data.isModelRoot
+                  && data.sourceFormat
+                  && data.sourceByteLength !== undefined
+                  && data.modelStatistics
+              "
+              class="scene-tree-node__model-details"
+              data-model-details
+              tabindex="0"
+              :aria-label="modelDetailsLabel(data)"
+              :title="modelDetailsLabel(data)"
+            >
+              {{ compactModelDetails(data) }}
             </span>
             <button
               v-if="data.isModelRoot && data.modelId"
@@ -860,6 +944,22 @@ onBeforeUnmount(() => {
   font-family: "IBM Plex Mono", monospace;
   font-size: 9px;
   text-overflow: ellipsis;
+}
+
+.scene-tree-node__model-details {
+  flex: none;
+  max-width: 112px;
+  overflow: hidden;
+  color: var(--tree-muted);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 9px;
+  text-overflow: ellipsis;
+}
+
+.scene-tree-node__model-details:focus-visible {
+  color: var(--tree-ink);
+  outline: 1px solid var(--tree-selection);
+  outline-offset: 1px;
 }
 
 .scene-tree-node__export {

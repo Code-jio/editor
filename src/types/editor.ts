@@ -75,6 +75,9 @@ export interface SceneTreeNodeDto {
   parentKey?: string
   label: string
   sourceName?: string
+  sourceFormat?: ModelSource['format']
+  sourceByteLength?: number
+  modelStatistics?: ModelStatistics
   objectType?: string
   userDataKeyCount: number
   hasUserData: boolean
