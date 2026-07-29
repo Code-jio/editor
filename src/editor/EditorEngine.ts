@@ -32,9 +32,19 @@ export const EDITOR_HELPER_LAYER_NAME = 'editor-helper-layer'
 
 const MODEL_LAYER = 0
 const HELPER_LAYER = 1
+const VIEWPORT_BACKGROUND = 0x0c141b
+const HEMISPHERE_SKY_COLOR = 0xddeeff
+const HEMISPHERE_GROUND_COLOR = 0x253541
+const HEMISPHERE_INTENSITY = 1.6
+const KEY_LIGHT_COLOR = 0xffffff
+const KEY_LIGHT_INTENSITY = 2.4
+const TONE_MAPPING_EXPOSURE = 1.1
 
 export interface RendererPort {
   readonly domElement: HTMLCanvasElement
+  outputColorSpace: string
+  toneMapping: THREE.ToneMapping
+  toneMappingExposure: number
   setPixelRatio(value: number): void
   setSize(width: number, height: number): void
   render(scene: THREE.Scene, camera: THREE.Camera): void
@@ -64,6 +74,12 @@ export interface EditorEngineOptions {
 
 function createDefaultRenderer(): RendererPort {
   return new THREE.WebGLRenderer({ antialias: true })
+}
+
+function configureRenderer(renderer: RendererPort): void {
+  renderer.outputColorSpace = THREE.SRGBColorSpace
+  renderer.toneMapping = THREE.ACESFilmicToneMapping
+  renderer.toneMappingExposure = TONE_MAPPING_EXPOSURE
 }
 
 function createDefaultControls(
@@ -224,7 +240,28 @@ export class EditorEngine {
     this.modelLayer.layers.set(MODEL_LAYER)
     this.helperLayer.name = EDITOR_HELPER_LAYER_NAME
     this.helperLayer.layers.set(HELPER_LAYER)
-    this.scene.add(this.modelLayer, this.helperLayer)
+    this.scene.background = new THREE.Color(VIEWPORT_BACKGROUND)
+
+    const hemisphereLight = new THREE.HemisphereLight(
+      HEMISPHERE_SKY_COLOR,
+      HEMISPHERE_GROUND_COLOR,
+      HEMISPHERE_INTENSITY,
+    )
+    hemisphereLight.name = 'editor-hemisphere-light'
+
+    const keyLight = new THREE.DirectionalLight(
+      KEY_LIGHT_COLOR,
+      KEY_LIGHT_INTENSITY,
+    )
+    keyLight.name = 'editor-key-light'
+    keyLight.position.set(4, 7, 6)
+
+    this.scene.add(
+      this.modelLayer,
+      this.helperLayer,
+      hemisphereLight,
+      keyLight,
+    )
     this.camera.position.set(0, 0, 5)
     this.camera.lookAt(0, 0, 0)
     this.camera.layers.enable(HELPER_LAYER)
@@ -253,6 +290,7 @@ export class EditorEngine {
 
     if (this.renderer === undefined) {
       this.renderer = this.rendererFactory()
+      configureRenderer(this.renderer)
       this.renderer.setPixelRatio(Math.min(this.devicePixelRatio(), 2))
       this.renderer.domElement.addEventListener(
         'webglcontextlost',
