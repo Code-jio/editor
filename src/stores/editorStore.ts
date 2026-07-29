@@ -10,6 +10,7 @@ import type {
   ObjectUuid,
   SceneTreeNodeDto,
   SelectedObjectDto,
+  UserDataDraftWriteStamp,
 } from '@/types/editor'
 import type { UserDataValidationIssue } from '@/types/errors'
 import type { JsonArray, JsonObject, JsonValue } from '@/types/json'
@@ -69,6 +70,8 @@ export interface EditorStoreState {
   userDataJsonText: string
   userDataEditorMode: UserDataEditorMode
   userDataDraftDirty: boolean
+  userDataDraftRevision: number
+  userDataLocalWriteSequence: number
   validationIssues: UserDataValidationIssue[]
   operationFlags: EditorOperationFlags
   feedback: FeedbackMessage[]
@@ -112,6 +115,8 @@ function createInitialState(): EditorStoreState {
     userDataJsonText: '',
     userDataEditorMode: 'form',
     userDataDraftDirty: false,
+    userDataDraftRevision: 0,
+    userDataLocalWriteSequence: 0,
     validationIssues: [],
     operationFlags: {
       isApplyingDraft: false,
@@ -411,6 +416,8 @@ export const useEditorStore = defineStore('editor', {
       this.selectedUuid = selection.uuid
       this.selectedModelId = selection.modelId
       this.selectedObjectSummary = { ...selection }
+      this.userDataDraftRevision += 1
+      this.userDataLocalWriteSequence = 0
     },
 
     clearSelection(): void {
@@ -420,6 +427,10 @@ export const useEditorStore = defineStore('editor', {
       this.resetDraft()
     },
 
+    /**
+     * Installs an authoritative snapshot and advances the draft epoch.
+     * Local editor acknowledgements must use setLocalDraftState instead.
+     */
     setDraftState(draftState: UserDataDraftState): void {
       this.userDataBaseline =
         draftState.baseline === null
@@ -433,21 +444,42 @@ export const useEditorStore = defineStore('editor', {
       this.validationIssues = draftState.validationIssues.map(
         (issue) => ({ ...issue }),
       )
+      this.userDataDraftRevision += 1
+      this.userDataLocalWriteSequence = 0
     },
 
-    setStructuredDraft(draft: JsonObject, dirty: boolean): void {
-      this.userDataDraft = cloneJsonObject(draft)
-      this.userDataDraftDirty = dirty
-    },
+    /**
+     * Commits one causally stamped local edit without advancing authority.
+     * Returning false means that a newer edit, epoch, or selection won.
+     */
+    setLocalDraftState(
+      draftState: UserDataDraftState,
+      stamp: UserDataDraftWriteStamp,
+    ): boolean {
+      if (
+        stamp.draftRevision !== this.userDataDraftRevision
+        || stamp.modelId !== this.selectedModelId
+        || stamp.objectUuid !== this.selectedUuid
+        || !Number.isSafeInteger(stamp.sequence)
+        || stamp.sequence <= this.userDataLocalWriteSequence
+      ) {
+        return false
+      }
 
-    setJsonDraft(
-      jsonText: string,
-      validationIssues: readonly UserDataValidationIssue[],
-      dirty: boolean,
-    ): void {
-      this.userDataJsonText = jsonText
-      this.validationIssues = validationIssues.map((issue) => ({ ...issue }))
-      this.userDataDraftDirty = dirty
+      this.userDataBaseline =
+        draftState.baseline === null
+          ? null
+          : cloneJsonObject(draftState.baseline)
+      this.userDataDraft =
+        draftState.draft === null ? null : cloneJsonObject(draftState.draft)
+      this.userDataJsonText = draftState.jsonText
+      this.userDataEditorMode = draftState.editorMode
+      this.userDataDraftDirty = draftState.dirty
+      this.validationIssues = draftState.validationIssues.map(
+        (issue) => ({ ...issue }),
+      )
+      this.userDataLocalWriteSequence = stamp.sequence
+      return true
     },
 
     resetDraft(): void {
@@ -457,6 +489,8 @@ export const useEditorStore = defineStore('editor', {
       this.userDataEditorMode = 'form'
       this.userDataDraftDirty = false
       this.validationIssues = []
+      this.userDataDraftRevision += 1
+      this.userDataLocalWriteSequence = 0
     },
 
     setOperationFlag(

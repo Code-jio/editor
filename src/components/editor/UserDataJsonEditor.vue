@@ -2,7 +2,12 @@
 import { onMounted, ref, useId, watch } from 'vue'
 
 import type { UserDataValidationIssue } from '@/types/errors'
+import type { UserDataEditStamp } from '@/types/editor'
 import type { JsonObject } from '@/types/json'
+import {
+  contentFingerprint,
+  recordBoundedFingerprint,
+} from '@/utils/contentFingerprint'
 import { userDataCodec } from '@/utils/userDataCodec'
 
 const props = withDefaults(
@@ -10,6 +15,7 @@ const props = withDefaults(
     modelValue: string
     selectionKey: string
     resetGeneration: number
+    syncRevision: number
     readonly?: boolean
   }>(),
   {
@@ -18,8 +24,8 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  'update:modelValue': [value: string]
-  change: [value: JsonObject]
+  'update:modelValue': [value: string, stamp: UserDataEditStamp]
+  change: [value: JsonObject, stamp: UserDataEditStamp]
   'validation-change': [issues: UserDataValidationIssue[]]
 }>()
 
@@ -29,22 +35,69 @@ const editorId = useId()
 const issueListId = `${editorId}-issues`
 let activeSelectionKey = props.selectionKey
 let activeResetGeneration = props.resetGeneration
+let activeSyncRevision = props.syncRevision
 let localSequence = 0
 let latestLocalSequence = 0
 let latestAcknowledgedSequence = 0
-let textHistory = new Map<string, number>()
+let revisionSealed = false
+const textHistory = new Map<string, number>()
 
-function resetAcknowledgementHistory(): void {
+function resetAcknowledgementHistory(
+  syncRevision: number,
+  sealRevision = false,
+): void {
+  activeSyncRevision = syncRevision
   localSequence = 0
   latestLocalSequence = 0
   latestAcknowledgedSequence = 0
-  textHistory = new Map()
+  revisionSealed = sealRevision
+  textHistory.clear()
 }
 
-function recordLocalText(value: string): void {
+function recordLocalText(value: string): UserDataEditStamp {
   localSequence += 1
   latestLocalSequence = localSequence
-  textHistory.set(value, localSequence)
+  revisionSealed = false
+  recordBoundedFingerprint(textHistory, value, localSequence)
+  return {
+    draftRevision: activeSyncRevision,
+    sequence: localSequence,
+  }
+}
+
+function shouldAcceptSynchronizedValue(
+  value: string,
+  syncRevision: number,
+): boolean {
+  if (syncRevision < activeSyncRevision) {
+    return false
+  }
+
+  if (syncRevision > activeSyncRevision) {
+    resetAcknowledgementHistory(syncRevision, true)
+    return true
+  }
+
+  if (textHistory.size > 0) {
+    const acknowledgementSequence = textHistory.get(
+      contentFingerprint(value),
+    )
+
+    if (
+      acknowledgementSequence === undefined ||
+      acknowledgementSequence < latestLocalSequence ||
+      acknowledgementSequence < latestAcknowledgedSequence
+    ) {
+      return false
+    }
+
+    latestAcknowledgedSequence = acknowledgementSequence
+    textHistory.clear()
+    revisionSealed = true
+    return true
+  }
+
+  return !revisionSealed
 }
 
 function syntaxIssue(error: unknown): UserDataValidationIssue {
@@ -57,7 +110,10 @@ function syntaxIssue(error: unknown): UserDataValidationIssue {
   }
 }
 
-function validateCurrent(emitChange: boolean): void {
+function validateCurrent(
+  emitChange: boolean,
+  stamp?: UserDataEditStamp,
+): void {
   let parsed: unknown
   try {
     parsed = JSON.parse(text.value) as unknown
@@ -74,8 +130,8 @@ function validateCurrent(emitChange: boolean): void {
     return
   }
 
-  if (emitChange) {
-    emit('change', userDataCodec.normalize(parsed))
+  if (emitChange && stamp !== undefined) {
+    emit('change', userDataCodec.normalize(parsed), stamp)
   }
 }
 
@@ -83,9 +139,9 @@ function handleInput(): void {
   if (props.readonly) {
     return
   }
-  recordLocalText(text.value)
-  emit('update:modelValue', text.value)
-  validateCurrent(true)
+  const stamp = recordLocalText(text.value)
+  emit('update:modelValue', text.value, stamp)
+  validateCurrent(true, stamp)
 }
 
 watch(
@@ -93,35 +149,26 @@ watch(
     [
       props.selectionKey,
       props.resetGeneration,
+      props.syncRevision,
       props.modelValue,
     ] as const,
-  ([selectionKey, resetGeneration, value]) => {
+  ([selectionKey, resetGeneration, syncRevision, value]) => {
     if (
       selectionKey !== activeSelectionKey ||
       resetGeneration !== activeResetGeneration
     ) {
       activeSelectionKey = selectionKey
       activeResetGeneration = resetGeneration
-      resetAcknowledgementHistory()
+      resetAcknowledgementHistory(syncRevision, true)
       text.value = value
       validateCurrent(false)
       return
     }
 
-    const acknowledgementSequence = textHistory.get(value)
-    if (
-      acknowledgementSequence !== undefined &&
-      (acknowledgementSequence < latestLocalSequence ||
-        acknowledgementSequence < latestAcknowledgedSequence)
-    ) {
+    if (!shouldAcceptSynchronizedValue(value, syncRevision)) {
       return
     }
-    if (acknowledgementSequence !== undefined) {
-      latestAcknowledgedSequence = Math.max(
-        latestAcknowledgedSequence,
-        acknowledgementSequence,
-      )
-    }
+
     text.value = value
     validateCurrent(false)
   },
