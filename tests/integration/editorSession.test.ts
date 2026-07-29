@@ -113,6 +113,25 @@ class FakeConfirmationGateway implements ConfirmationGateway {
   }
 }
 
+class ControlledConfirmationGateway extends FakeConfirmationGateway {
+  readonly draftGates: Deferred<DraftResolution>[] = []
+
+  enqueueDraftGate(gate: Deferred<DraftResolution>): void {
+    this.draftGates.push(gate)
+  }
+
+  override async resolveDraft(
+    context: DraftConfirmationContext,
+  ): Promise<DraftResolution> {
+    this.draftCalls.push(context)
+    const gate = this.draftGates.shift()
+    if (gate === undefined) {
+      throw new Error('No controlled draft confirmation was queued.')
+    }
+    return gate.promise
+  }
+}
+
 class FakeDownloadPort implements DownloadPort {
   readonly calls: Array<{
     artifact: ExportArtifact
@@ -204,6 +223,24 @@ function appendGlbs(session: EditorSession, ...names: string[]): void {
         }),
     ),
   )
+}
+
+function watchStoreWrites(session: EditorSession): Array<ReturnType<typeof vi.spyOn>> {
+  const store = session.store
+  return [
+    vi.spyOn(store, 'setWorkspacePhase'),
+    vi.spyOn(store, 'setQueuePhase'),
+    vi.spyOn(store, 'setWorkspaceGeneration'),
+    vi.spyOn(store, 'setModels'),
+    vi.spyOn(store, 'setSceneTree'),
+    vi.spyOn(store, 'setQueueItems'),
+    vi.spyOn(store, 'setSelection'),
+    vi.spyOn(store, 'clearSelection'),
+    vi.spyOn(store, 'setDraftState'),
+    vi.spyOn(store, 'resetDraft'),
+    vi.spyOn(store, 'setOperationFlag'),
+    vi.spyOn(store, 'addFeedback'),
+  ]
 }
 
 async function waitForModels(
@@ -303,6 +340,8 @@ describe('EditorSession transactions', () => {
       .toEqual(['first.glb', 'second.glb'])
     expect(harness.session.store.models.map((model) => model.displayName))
       .toEqual(['First', 'Second'])
+    expect(harness.session.store.models.map((model) => model.byteLength))
+      .toEqual([3, 3])
     expect(harness.session.store.selectedUuid).toBe(firstRoot.uuid)
     expect(harness.session.store.selectedUuid).not.toBe(secondRoot.uuid)
     expect(harness.session.store.sceneTree[0]?.children).toHaveLength(2)
@@ -463,6 +502,82 @@ describe('EditorSession transactions', () => {
     )
   })
 
+  it('serializes concurrent selection guards and never lets an old discard touch a newly selected draft', async () => {
+    const root = createModelRoot('ConcurrentSelection')
+    const first = new THREE.Group()
+    first.name = 'First'
+    first.userData = { owner: 'first' }
+    const second = new THREE.Group()
+    second.name = 'Second'
+    second.userData = { owner: 'second' }
+    const third = new THREE.Group()
+    third.name = 'Third'
+    third.userData = { owner: 'third' }
+    root.add(first, second, third)
+
+    const confirmation = new ControlledConfirmationGateway()
+    const firstGate = deferred<DraftResolution>()
+    const secondGate = deferred<DraftResolution>()
+    confirmation.enqueueDraftGate(firstGate)
+    confirmation.enqueueDraftGate(secondGate)
+    const harness = createHarness({ confirmation })
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'concurrent-selection')
+    await waitForModels(harness.session, 1)
+    await harness.session.requestSelection(first.uuid as ObjectUuid)
+    harness.session.updateStructuredUserDataDraft({
+      owner: 'pending-first',
+    })
+
+    const originalSetDraftState = harness.session.store.setDraftState
+    let injectedSecondDraft = false
+    harness.session.store.setDraftState = (draftState) => {
+      originalSetDraftState(draftState)
+      if (
+        !injectedSecondDraft
+        && harness.session.store.selectedUuid === second.uuid
+      ) {
+        injectedSecondDraft = true
+        harness.session.updateStructuredUserDataDraft({
+          owner: 'pending-second',
+        })
+      }
+    }
+
+    const selectSecond = harness.session.requestSelection(
+      second.uuid as ObjectUuid,
+    )
+    const selectThird = harness.session.requestSelection(
+      third.uuid as ObjectUuid,
+    )
+    await waitFor(
+      () => confirmation.draftCalls.length > 0,
+      'The first draft guard did not start.',
+    )
+
+    expect(confirmation.draftCalls).toHaveLength(1)
+    expect(confirmation.draftCalls[0]?.currentUuid).toBe(first.uuid)
+
+    firstGate.resolve('discard')
+    await expect(selectSecond).resolves.toBe(true)
+    await waitFor(
+      () => confirmation.draftCalls.length === 2,
+      'The queued selection did not re-evaluate the new draft.',
+    )
+    expect(confirmation.draftCalls[1]?.currentUuid).toBe(second.uuid)
+    expect(harness.session.store.userDataDraft).toEqual({
+      owner: 'pending-second',
+    })
+
+    secondGate.resolve('cancel')
+    await expect(selectThird).resolves.toBe(false)
+    expect(harness.session.store.selectedUuid).toBe(second.uuid)
+    expect(harness.session.store.userDataDraft).toEqual({
+      owner: 'pending-second',
+    })
+    expect(harness.session.store.userDataDraftDirty).toBe(true)
+  })
+
   it('serializes selected, explicit, and all exports and rejects stale completion', async () => {
     const firstRoot = createModelRoot('ExportFirst')
     const secondRoot = createModelRoot('ExportSecond')
@@ -516,6 +631,41 @@ describe('EditorSession transactions', () => {
     await harness.session.clearWorkspace()
     staleGate.resolve()
     await expect(staleExport).rejects.toBeInstanceOf(OperationCancelled)
+    expect(harness.session.store.models).toEqual([])
+  })
+
+  it('coalesces duplicate model-removal requests before the queued transaction starts', async () => {
+    const firstRoot = createModelRoot('RemoveOnceFirst')
+    const secondRoot = createModelRoot('RemoveOnceSecond')
+    const harness = createHarness()
+    harness.adapter.enqueue(adapterResult(firstRoot))
+    harness.adapter.enqueue(adapterResult(secondRoot))
+    appendGlbs(harness.session, 'remove-once-first', 'remove-once-second')
+    await waitForModels(harness.session, 2)
+
+    const removal = harness.session.removeSelectedModel()
+    const duplicate = harness.session.removeSelectedModel()
+    await Promise.all([removal, duplicate])
+
+    expect(duplicate).toBe(removal)
+    expect(harness.session.store.models.map((model) => model.displayName))
+      .toEqual(['RemoveOnceSecond'])
+  })
+
+  it('coalesces duplicate workspace clears into one generation change', async () => {
+    const root = createModelRoot('ClearOnce')
+    const harness = createHarness()
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'clear-once')
+    await waitForModels(harness.session, 1)
+    const generation = harness.session.store.workspaceGeneration
+
+    const clearing = harness.session.clearWorkspace()
+    const duplicate = harness.session.clearWorkspace()
+    await Promise.all([clearing, duplicate])
+
+    expect(duplicate).toBe(clearing)
+    expect(harness.session.store.workspaceGeneration).toBe(generation + 1)
     expect(harness.session.store.models).toEqual([])
   })
 
@@ -810,6 +960,302 @@ describe('EditorSession transactions', () => {
       expect.arrayContaining([
         expect.objectContaining({ message: 'feedback sink failed' }),
       ]),
+    )
+  })
+
+  it.each([
+    {
+      name: 'selection',
+      start: (
+        session: EditorSession,
+        childUuid: ObjectUuid,
+      ): Promise<unknown> => session.requestSelection(childUuid),
+      expected: false,
+    },
+    {
+      name: 'model removal',
+      start: (session: EditorSession): Promise<unknown> =>
+        session.removeSelectedModel(),
+      expected: undefined,
+    },
+    {
+      name: 'workspace clearing',
+      start: (session: EditorSession): Promise<unknown> =>
+        session.clearWorkspace(),
+      expected: undefined,
+    },
+    {
+      name: 'editor-mode switching',
+      start: (session: EditorSession): Promise<unknown> =>
+        session.requestEditorMode('json'),
+      expected: false,
+    },
+  ])('invalidates pending $name confirmation on dispose', async ({
+    start,
+    expected,
+  }) => {
+    const root = createModelRoot('DisposePending')
+    const child = new THREE.Group()
+    child.name = 'DisposeTarget'
+    root.add(child)
+    const confirmation = new ControlledConfirmationGateway()
+    const gate = deferred<DraftResolution>()
+    confirmation.enqueueDraftGate(gate)
+    const harness = createHarness({ confirmation })
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'dispose-pending')
+    await waitForModels(harness.session, 1)
+    harness.session.updateStructuredUserDataDraft({ pending: true })
+
+    const pending = start(
+      harness.session,
+      child.uuid as ObjectUuid,
+    )
+    await waitFor(
+      () => confirmation.draftCalls.length === 1,
+      'The pending confirmation did not start.',
+    )
+    harness.session.dispose()
+    const postDisposeWrites = watchStoreWrites(harness.session)
+
+    gate.resolve('discard')
+    await expect(pending).resolves.toBe(expected)
+    for (const write of postDisposeWrites) {
+      expect(write).not.toHaveBeenCalled()
+    }
+  })
+
+  it('keeps feedback formatting total for revoked proxies, throwing getters, and iterable aggregate errors', async () => {
+    const root = createModelRoot('HostileFailures')
+    const diagnostics: unknown[] = []
+    const harness = createHarness({
+      diagnostics: (error) => diagnostics.push(error),
+    })
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'hostile-failures')
+    await waitForModels(harness.session, 1)
+
+    const revoked = Proxy.revocable(new Error('revoked failure'), {})
+    const revokedFailure = revoked.proxy
+    revoked.revoke()
+    const throwingFailure = new Proxy(new Error('throwing failure'), {
+      get(target, property, receiver) {
+        if (property === 'name' || property === 'message') {
+          throw new Error(`blocked ${String(property)}`)
+        }
+        return Reflect.get(target, property, receiver)
+      },
+    })
+    const iterableFailure = new AggregateError(
+      [],
+      'iterable aggregate',
+    )
+    Object.defineProperty(iterableFailure, 'errors', {
+      value: new Set([
+        new Error('nested iterable failure'),
+        throwingFailure,
+      ]),
+    })
+    let infiniteReads = 0
+    const infiniteFailure = new AggregateError([], 'infinite aggregate')
+    Object.defineProperty(infiniteFailure, 'errors', {
+      value: {
+        *[Symbol.iterator]() {
+          while (true) {
+            infiniteReads += 1
+            yield new Error(`infinite failure ${infiniteReads}`)
+          }
+        },
+      },
+    })
+
+    for (const failure of [
+      revokedFailure,
+      throwingFailure,
+      infiniteFailure,
+      iterableFailure,
+    ]) {
+      harness.session.updateStructuredUserDataDraft({
+        failureIndex: diagnostics.length,
+      })
+      harness.confirmation.draftFailure = failure
+      let caught: unknown
+      try {
+        await harness.session.requestSelection(null)
+      } catch (error: unknown) {
+        caught = error
+      }
+
+      expect(Object.is(caught, failure)).toBe(true)
+      expect(harness.session.store.feedback.at(-1)).toEqual(
+        expect.objectContaining({
+          level: 'error',
+          title: 'Selection confirmation failed',
+          detail: expect.any(String),
+        }),
+      )
+      expect((harness.session.store.feedback.at(-1)?.detail ?? '').length)
+        .toBeGreaterThan(0)
+    }
+    expect(harness.session.store.feedback.at(-1)?.detail).toContain(
+      'nested iterable failure',
+    )
+    expect(infiniteReads).toBe(32)
+  })
+
+  it('retries a transient critical Store commit after applying userData', async () => {
+    const root = createModelRoot('TransientStoreCommit')
+    root.userData = { value: 'old' }
+    const harness = createHarness({ diagnostics: () => undefined })
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'transient-store-commit')
+    await waitForModels(harness.session, 1)
+    harness.session.updateStructuredUserDataDraft({ value: 'new' })
+
+    const originalSetDraftState = harness.session.store.setDraftState
+    const setDraftState = vi
+      .fn(originalSetDraftState)
+      .mockImplementationOnce(() => {
+        throw new Error('transient draft Store failure')
+      })
+    harness.session.store.setDraftState = setDraftState
+
+    await expect(harness.session.applyUserDataDraft()).resolves.toBe(true)
+    expect(setDraftState).toHaveBeenCalledTimes(2)
+    expect(root.userData).toEqual({ value: 'new' })
+    expect(harness.session.store.userDataBaseline).toEqual({
+      value: 'new',
+    })
+    expect(harness.session.store.userDataDraft).toEqual({ value: 'new' })
+    expect(harness.session.store.userDataDraftDirty).toBe(false)
+    expect(harness.session.store.models[0]?.isDirty).toBe(true)
+    expect(harness.beforeUnload.dispatch().defaultPrevented).toBe(true)
+  })
+
+  it('compensates Engine and preserves the dirty draft when a critical Store commit permanently fails', async () => {
+    const root = createModelRoot('PermanentStoreCommit')
+    root.userData = { value: 'old' }
+    const harness = createHarness({ diagnostics: () => undefined })
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'permanent-store-commit')
+    await waitForModels(harness.session, 1)
+    harness.session.updateStructuredUserDataDraft({ value: 'new' })
+
+    harness.session.store.setDraftState = vi.fn(() => {
+      throw new Error('permanent draft Store failure')
+    })
+
+    await expect(harness.session.applyUserDataDraft()).resolves.toBe(false)
+    expect(root.userData).toEqual({ value: 'old' })
+    expect(harness.session.store.userDataBaseline).toEqual({
+      value: 'old',
+    })
+    expect(harness.session.store.userDataDraft).toEqual({ value: 'new' })
+    expect(harness.session.store.userDataDraftDirty).toBe(true)
+    expect(harness.session.store.models[0]?.isDirty).toBe(true)
+    expect(harness.beforeUnload.dispatch().defaultPrevented).toBe(true)
+    expect(harness.session.store.feedback.at(-1)).toEqual(
+      expect.objectContaining({
+        level: 'error',
+        detail: expect.stringContaining('permanent draft Store failure'),
+      }),
+    )
+  })
+
+  it('re-reads Engine truth when Store commit and Engine compensation both fail', async () => {
+    const root = createModelRoot('DoubleCommitFailure')
+    let actualUserData: Record<string, unknown> = { value: 'old' }
+    let userDataWrites = 0
+    Object.defineProperty(root, 'userData', {
+      configurable: true,
+      get: () => actualUserData,
+      set: (value: Record<string, unknown>) => {
+        userDataWrites += 1
+        if (userDataWrites > 1) {
+          throw new Error('Engine compensation failed')
+        }
+        actualUserData = value
+      },
+    })
+    const harness = createHarness({ diagnostics: () => undefined })
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'double-commit-failure')
+    await waitForModels(harness.session, 1)
+    harness.session.updateStructuredUserDataDraft({ value: 'new' })
+    harness.session.store.setDraftState = vi.fn(() => {
+      throw new Error('Store commit failed')
+    })
+
+    await expect(harness.session.applyUserDataDraft()).resolves.toBe(false)
+
+    expect(root.userData).toEqual({ value: 'new' })
+    expect(harness.session.store.userDataBaseline).toEqual({ value: 'new' })
+    expect(harness.session.store.userDataDraft).toEqual({ value: 'new' })
+    expect(harness.session.store.userDataDraftDirty).toBe(false)
+    expect(harness.session.store.models[0]?.isDirty).toBe(true)
+    expect(harness.beforeUnload.dispatch().defaultPrevented).toBe(true)
+    expect(harness.session.store.feedback.at(-1)?.detail).toContain(
+      'Engine compensation failed',
+    )
+  })
+
+  it('does not continue apply recovery writes after diagnostics dispose the session', async () => {
+    const root = createModelRoot('DisposeDuringApplyRecovery')
+    const sessionReference: { current?: EditorSession } = {}
+    let disposeOnDiagnostic = false
+    let writesAtDispose:
+      | {
+          draftCalls: number
+          flagCalls: number
+          feedbackCount: number
+          modelIds: ModelId[]
+        }
+      | undefined
+    const harness = createHarness({
+      diagnostics: () => {
+        const currentSession = sessionReference.current
+        if (!disposeOnDiagnostic || currentSession === undefined) {
+          return
+        }
+        disposeOnDiagnostic = false
+        currentSession.dispose()
+        writesAtDispose = {
+          draftCalls: setDraftState.mock.calls.length,
+          flagCalls: setOperationFlag.mock.calls.length,
+          feedbackCount: currentSession.store.feedback.length,
+          modelIds: currentSession.store.models.map(
+            (model) => model.modelId,
+          ),
+        }
+      },
+    })
+    const session = harness.session
+    sessionReference.current = session
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(session, 'dispose-during-apply-recovery')
+    await waitForModels(session, 1)
+    session.updateStructuredUserDataDraft({ value: 'new' })
+    const setDraftState = vi.fn(() => {
+      throw new Error('trigger diagnostic disposal')
+    })
+    const setOperationFlag = vi.spyOn(session.store, 'setOperationFlag')
+    session.store.setDraftState = setDraftState
+    disposeOnDiagnostic = true
+
+    await expect(session.applyUserDataDraft()).resolves.toBe(false)
+
+    expect(writesAtDispose).toBeDefined()
+    expect(setDraftState).toHaveBeenCalledTimes(
+      writesAtDispose!.draftCalls,
+    )
+    expect(setOperationFlag).toHaveBeenCalledTimes(
+      writesAtDispose!.flagCalls,
+    )
+    expect(session.store.feedback).toHaveLength(
+      writesAtDispose!.feedbackCount,
+    )
+    expect(session.store.models.map((model) => model.modelId)).toEqual(
+      writesAtDispose!.modelIds,
     )
   })
 

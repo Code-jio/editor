@@ -56,6 +56,7 @@ export interface ModelRecord extends ModelView {
 export interface ModelSummaryDto {
   modelId: ModelId
   sourceName: string
+  byteLength: number
   format: ModelSource['format']
   displayName: string
   rootUuid: ObjectUuid

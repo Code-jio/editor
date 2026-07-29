@@ -752,6 +752,7 @@ describe('userDataCodec', () => {
     const summary = {
       modelId,
       sourceName: source.fileName,
+      byteLength: source.byteLength,
       format: source.format,
       displayName: 'scene.glb',
       rootUuid: objectUuid,
