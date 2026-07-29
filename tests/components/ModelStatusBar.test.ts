@@ -1,0 +1,82 @@
+import { mount } from '@vue/test-utils'
+import { describe, expect, it } from 'vitest'
+
+import ModelStatusBar from '@/components/editor/ModelStatusBar.vue'
+import type {
+  BatchId,
+  LoadQueueItemDto,
+  QueueItemId,
+  ResourceBundleId,
+} from '@/types/editor'
+
+function loadingItem(): LoadQueueItemDto {
+  return {
+    queueItemId: 'queue-1' as QueueItemId,
+    batchId: 'batch-1' as BatchId,
+    bundleId: 'bundle-1' as ResourceBundleId,
+    mainFileName: 'assembly.glb',
+    mainFileSize: 1024,
+    format: 'glb',
+    stableOrder: 0,
+    attempt: 1,
+    status: 'loading',
+    phase: 'parsing',
+    progress: null,
+    warnings: [],
+    error: null,
+  }
+}
+
+describe('ModelStatusBar', () => {
+  it('reports aggregate scene metrics and truthful queue/export states', async () => {
+    const wrapper = mount(ModelStatusBar, {
+      props: {
+        modelCount: 2,
+        totalBytes: 1_572_864,
+        statistics: {
+          nodeCount: 12_345,
+          meshCount: 8,
+          triangleCount: 500_000,
+          materialCount: 9,
+          textureCount: 4,
+          animationCount: 2,
+        },
+        queueItems: [loadingItem()],
+        queuePhase: 'running',
+        workspacePhase: 'ready',
+      },
+    })
+
+    expect(wrapper.text()).toContain('队列处理中 · 1 项待完成')
+    expect(wrapper.text()).toContain('1.5 MB')
+    expect(wrapper.text()).toContain('12,345')
+    expect(wrapper.text()).toContain('500,000')
+    expect(wrapper.text()).toContain('本地处理 · 不上传')
+
+    await wrapper.setProps({ workspacePhase: 'exporting' })
+    expect(wrapper.text()).toContain('正在生成 GLB')
+
+    await wrapper.setProps({
+      workspacePhase: 'ready',
+      queuePhase: 'idle',
+      queueItems: [
+        {
+          ...loadingItem(),
+          status: 'failed',
+          phase: 'finished',
+        },
+      ],
+      totalBytes: 512,
+    })
+    expect(wrapper.text()).toContain('队列空闲 · 1 项失败')
+    expect(wrapper.text()).toContain('512 B')
+
+    await wrapper.setProps({
+      queueItems: [],
+      modelCount: 0,
+      totalBytes: 1_073_741_824,
+    })
+    expect(wrapper.text()).toContain('等待加载模型')
+    expect(wrapper.text()).toContain('1.0 GB')
+  })
+})
