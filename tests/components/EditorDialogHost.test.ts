@@ -56,6 +56,32 @@ describe('EditorDialogHost', () => {
       expect(document.activeElement).toBe(trigger)
     })
     wrapper.unmount()
+    controller.dispose()
+  })
+
+  it('restores the last external focus when an operation disables its trigger before prompting', async () => {
+    const trigger = document.createElement('button')
+    document.body.append(trigger)
+    const controller = createEditorDialogController()
+    const wrapper = mount(EditorDialogHost, {
+      attachTo: document.body,
+      props: { controller },
+    })
+
+    trigger.focus()
+    trigger.disabled = true
+    const result = controller.gateway.confirmDiscardDirtyModels([
+      'model-a' as ModelId,
+    ])
+    await nextTick()
+    controller.settle(false)
+    trigger.disabled = false
+    await expect(result).resolves.toBe(false)
+    controller.restoreFocus()
+
+    expect(document.activeElement).toBe(trigger)
+    wrapper.unmount()
+    controller.dispose()
   })
 
   it('maps close and escape semantics to safe cancellation and queues prompts', async () => {
@@ -86,6 +112,7 @@ describe('EditorDialogHost', () => {
     await flushPromises()
     await expect(warningResult).resolves.toBe(false)
     wrapper.unmount()
+    controller.dispose()
   })
 
   it('handles affirmative dirty/warning choices and every draft reason', async () => {
@@ -140,6 +167,7 @@ describe('EditorDialogHost', () => {
     controller.settle(true)
     await expect(warnings).resolves.toBe(true)
     wrapper.unmount()
+    controller.dispose()
   })
 
   it('settles active and queued prompts safely on disposal and after disposal', async () => {
@@ -190,5 +218,24 @@ describe('EditorDialogHost', () => {
       ).gateway,
     ).toBeDefined()
     wrapper.unmount()
+  })
+
+  it('does not dispose an externally owned controller when the host remounts', async () => {
+    const controller = createEditorDialogController()
+    const dispose = vi.spyOn(controller, 'dispose')
+    const wrapper = mount(EditorDialogHost, {
+      props: { controller },
+      attachTo: document.body,
+    })
+
+    wrapper.unmount()
+    expect(dispose).not.toHaveBeenCalled()
+
+    const pending = controller.gateway.confirmDiscardDirtyModels([
+      'model-1' as ModelId,
+    ])
+    controller.settle(true)
+    await expect(pending).resolves.toBe(true)
+    controller.dispose()
   })
 })

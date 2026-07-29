@@ -30,6 +30,7 @@ const props = withDefaults(
     layout: EditorLayoutState
     canAddBatch: boolean
     hasModels: boolean
+    viewportBlocked?: boolean
     viewportWidth?: number
     busy?: boolean
     busyLabel?: string
@@ -37,6 +38,7 @@ const props = withDefaults(
   }>(),
   {
     viewportWidth: undefined,
+    viewportBlocked: false,
     busy: false,
     busyLabel: '正在处理',
     feedback: () => [],
@@ -212,6 +214,16 @@ function handleDrop(event: DragEvent): void {
     return
   }
 
+  if (
+    event.composedPath().some(
+      (target) =>
+        target instanceof Element
+        && target.classList.contains('model-viewport'),
+    )
+  ) {
+    return
+  }
+
   const files = Array.from(event.dataTransfer?.files ?? [])
 
   if (files.length > 0) {
@@ -339,6 +351,7 @@ onBeforeUnmount(() => {
       >
         <slot name="viewport" />
         <ModelDropOverlay
+          v-if="!viewportBlocked"
           :active="dragActive"
           :disabled="!canAddBatch"
           :has-models="hasModels"
@@ -381,10 +394,7 @@ onBeforeUnmount(() => {
       v-if="!tooNarrow"
       name="status"
     />
-    <slot
-      v-if="!tooNarrow"
-      name="dialogs"
-    />
+    <slot name="dialogs" />
 
     <div
       v-if="!tooNarrow && busy"

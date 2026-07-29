@@ -224,6 +224,7 @@ describe('EditorShell', () => {
       slots: {
         tree: '<div data-slot="tree" />',
         inspector: '<div data-slot="inspector" />',
+        dialogs: '<div data-slot="dialogs" />',
       },
     })
 
@@ -247,6 +248,28 @@ describe('EditorShell', () => {
     expect(wrapper.get('[role="alert"]').text()).toContain('扩大浏览器窗口')
     expect(wrapper.find('.editor-shell__workbench').exists()).toBe(false)
     expect(wrapper.find('[data-slot="inspector"]').exists()).toBe(false)
+    expect(wrapper.find('[data-slot="dialogs"]').exists()).toBe(true)
     expect(wrapper.find('button').exists()).toBe(false)
+  })
+
+  it('does not append a viewport-owned drop a second time', async () => {
+    const wrapper = mount(EditorShell, {
+      props: {
+        layout,
+        viewportWidth: 1280,
+        canAddBatch: true,
+        hasModels: true,
+      },
+      slots: {
+        viewport: '<section class="model-viewport"><span data-drop-child /></section>',
+      },
+    })
+    const file = new File(['glb'], 'owned.glb')
+
+    await wrapper.get('[data-drop-child]').trigger('drop', {
+      dataTransfer: { files: [file], types: ['Files'] },
+    })
+
+    expect(wrapper.emitted('add-files')).toBeUndefined()
   })
 })

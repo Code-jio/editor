@@ -484,6 +484,27 @@ describe('EditorSession transactions', () => {
       value: 'first',
     })
 
+    const invalidFormStamp = draftWriteStamp(harness.session)
+    expect(
+      harness.session.updateInvalidUserDataDraft(
+        [
+          {
+            path: '$.value',
+            code: 'UNSUPPORTED_TYPE',
+            severity: 'error',
+            message: 'Invalid local form value.',
+          },
+        ],
+        invalidFormStamp,
+      ),
+    ).toBe(true)
+    expect(harness.session.store.userDataDraftDirty).toBe(true)
+    expect(harness.beforeUnload.dispatch().defaultPrevented).toBe(true)
+    expect(
+      await harness.session.requestSelection(child.uuid as ObjectUuid),
+    ).toBe(false)
+
+    harness.session.discardUserDataDraft()
     const invalidJsonStamp = draftWriteStamp(harness.session)
     expect(
       harness.session.updateJsonUserDataDraft(
@@ -498,9 +519,9 @@ describe('EditorSession transactions', () => {
       ]),
     )
 
-    expect(
-      await harness.session.requestSelection(child.uuid as ObjectUuid),
-    ).toBe(false)
+    expect(await harness.session.requestSelection(
+      child.uuid as ObjectUuid,
+    )).toBe(false)
     harness.session.discardUserDataDraft()
     expect(
       await harness.session.requestSelection(child.uuid as ObjectUuid),
@@ -514,6 +535,44 @@ describe('EditorSession transactions', () => {
     expect(harness.session.store.userDataDraft).toEqual({
       value: 'child',
     })
+  })
+
+  it('rejects draft writes while export or destructive operations own the workspace', async () => {
+    const root = createModelRoot('OperationOwnedDraft')
+    const harness = createHarness()
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'operation-owned-draft')
+    await waitForModels(harness.session, 1)
+
+    harness.session.store.setWorkspacePhase('exporting')
+    expect(
+      harness.session.updateStructuredUserDataDraft(
+        { value: 'during-export' },
+        draftWriteStamp(harness.session),
+      ),
+    ).toBe(false)
+
+    harness.session.store.setWorkspacePhase('ready')
+    harness.session.store.setOperationFlag('isRemovingModel', true)
+    expect(
+      harness.session.updateJsonUserDataDraft(
+        '{"value":"during-remove"}',
+        draftWriteStamp(harness.session),
+      ),
+    ).toBe(false)
+    expect(
+      harness.session.updateInvalidUserDataDraft(
+        [
+          {
+            path: '$',
+            code: 'UNSUPPORTED_TYPE',
+            severity: 'error',
+            message: 'Blocked invalid edit.',
+          },
+        ],
+        draftWriteStamp(harness.session),
+      ),
+    ).toBe(false)
   })
 
   it('rolls selection back when the Store commit fails and cannot apply the target draft to the old object', async () => {

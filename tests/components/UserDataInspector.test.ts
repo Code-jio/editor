@@ -258,6 +258,35 @@ describe('UserDataInspector', () => {
     expect(draft).toEqual({ value: 'edited' })
   })
 
+  it('makes every draft control readonly during a conflicting workspace operation', async () => {
+    const wrapper = mountInspector({
+      dirty: true,
+      disabled: true,
+    })
+
+    expect(wrapper.get('[data-mode="form"]').attributes()).toHaveProperty(
+      'disabled',
+    )
+    expect(wrapper.get('[data-mode="json"]').attributes()).toHaveProperty(
+      'disabled',
+    )
+    expect(wrapper.get('[data-testid="add-field"]').attributes())
+      .toHaveProperty('disabled')
+    expect(wrapper.get('[data-testid="apply"]').attributes()).toHaveProperty(
+      'disabled',
+    )
+    expect(wrapper.get('[data-testid="cancel"]').attributes()).toHaveProperty(
+      'disabled',
+    )
+
+    await wrapper.get('[data-mode="json"]').trigger('click')
+    await wrapper.get('[data-testid="apply"]').trigger('click')
+    await wrapper.get('[data-testid="cancel"]').trigger('click')
+    expect(wrapper.emitted('request-mode')).toBeUndefined()
+    expect(wrapper.emitted('apply')).toBeUndefined()
+    expect(wrapper.emitted('cancel')).toBeUndefined()
+  })
+
   it('renders virtual-root and empty selections as read-only states', () => {
     const virtualRoot = mountInspector({
       selection: null,
@@ -1066,6 +1095,20 @@ describe('UserDataInspector', () => {
 
     await localJson.setValue('{')
     expect(wrapper.find('[role="alert"]').exists()).toBe(true)
+    expect(wrapper.emitted('invalid-edit')?.at(-1)).toEqual([
+      expect.arrayContaining([
+        expect.objectContaining({
+          severity: 'error',
+          message: expect.stringContaining('Invalid JSON value'),
+        }),
+      ]),
+      expect.objectContaining({
+        draftRevision: 1,
+        sequence: 1,
+        modelId: selection.modelId,
+        objectUuid: selection.uuid,
+      }),
+    ])
     await wrapper.find('[data-mode="json"]').trigger('click')
 
     expect(wrapper.emitted('request-mode')).toBeUndefined()

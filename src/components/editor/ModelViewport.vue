@@ -17,6 +17,7 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
+  watch,
 } from 'vue'
 
 const props = withDefaults(
@@ -25,14 +26,19 @@ const props = withDefaults(
     hasModels: boolean
     webglError?: string | null
     disabled?: boolean
+    dropDisabled?: boolean
+    showEmptyState?: boolean
   }>(),
   {
     webglError: null,
     disabled: false,
+    dropDisabled: false,
+    showEmptyState: true,
   },
 )
 
 const emit = defineEmits<{
+  'error-change': [error: string | null]
   'selection-error': [error: unknown]
 }>()
 
@@ -50,6 +56,14 @@ const visibleError = computed(() => {
     ? '三维视口无法初始化。请检查浏览器图形加速或设备驱动。'
     : null
 })
+
+watch(
+  visibleError,
+  (error) => {
+    emit('error-change', error)
+  },
+  { immediate: true },
+)
 
 function hideCanvasFromAssistiveTechnology(container: HTMLElement): void {
   for (const canvas of container.querySelectorAll('canvas')) {
@@ -134,14 +148,15 @@ function handleDragOver(event: DragEvent): void {
   event.preventDefault()
 
   if (event.dataTransfer !== null) {
-    event.dataTransfer.dropEffect = props.disabled ? 'none' : 'copy'
+    event.dataTransfer.dropEffect =
+      props.disabled || props.dropDisabled ? 'none' : 'copy'
   }
 }
 
 function handleDrop(event: DragEvent): void {
   event.preventDefault()
 
-  if (props.disabled) {
+  if (props.disabled || props.dropDisabled) {
     return
   }
 
@@ -219,7 +234,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div
-      v-else-if="!hasModels"
+      v-else-if="!hasModels && showEmptyState"
       class="model-viewport__message model-viewport__message--empty"
       data-testid="viewport-empty-state"
       aria-live="polite"

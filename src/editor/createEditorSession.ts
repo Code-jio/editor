@@ -124,6 +124,10 @@ export interface EditorSession {
     value: string,
     stamp: UserDataDraftWriteStamp,
   ): boolean
+  updateInvalidUserDataDraft(
+    issues: readonly UserDataValidationIssue[],
+    stamp: UserDataDraftWriteStamp,
+  ): boolean
   requestEditorMode(mode: 'form' | 'json'): Promise<boolean>
   applyUserDataDraft(): Promise<boolean>
   discardUserDataDraft(): void
@@ -526,6 +530,12 @@ export function createEditorSession(
       return false
     }
   }
+
+  const draftEditingBlocked = (): boolean =>
+    store.workspacePhase === 'exporting'
+    || store.operationFlags.isApplyingDraft
+    || store.operationFlags.isRemovingModel
+    || store.operationFlags.isClearingWorkspace
 
   const reportUserFailure = (
     operation: string,
@@ -1547,7 +1557,11 @@ export function createEditorSession(
         (epoch) => requestSelection(uuid, epoch),
       ),
     updateStructuredUserDataDraft: (value, stamp) => {
-      if (disposed || store.userDataBaseline === null) {
+      if (
+        disposed
+        || draftEditingBlocked()
+        || store.userDataBaseline === null
+      ) {
         return false
       }
       const draft = userDataCodec.normalize(value)
@@ -1564,7 +1578,11 @@ export function createEditorSession(
       }, stamp)
     },
     updateJsonUserDataDraft: (value, stamp) => {
-      if (disposed || store.userDataBaseline === null) {
+      if (
+        disposed
+        || draftEditingBlocked()
+        || store.userDataBaseline === null
+      ) {
         return false
       }
       const invalidJsonState = (
@@ -1599,6 +1617,24 @@ export function createEditorSession(
       } catch (error: unknown) {
         return invalidJsonState([jsonParseIssue(error)])
       }
+    },
+    updateInvalidUserDataDraft: (issues, stamp) => {
+      if (
+        disposed
+        || draftEditingBlocked()
+        || store.userDataBaseline === null
+        || !issues.some((issue) => issue.severity === 'error')
+      ) {
+        return false
+      }
+      return commitLocalDraftState({
+        baseline: store.userDataBaseline,
+        draft: store.userDataDraft,
+        jsonText: store.userDataJsonText,
+        editorMode: store.userDataEditorMode,
+        dirty: true,
+        validationIssues: issues.map((issue) => ({ ...issue })),
+      }, stamp)
     },
     requestEditorMode: (mode) =>
       enqueueDraftTransaction(false, async (epoch) => {

@@ -419,6 +419,7 @@ export class ModelLoadQueue {
     item.error = null
     item.cancelRequested = false
     item.activeOperationId = null
+    item.stableOrder = this.#nextStableOrder++
     this.#items.splice(itemIndex, 1)
     this.#items.push(item)
     this.#emitItemUpdated(item)

@@ -49,17 +49,37 @@ export interface EditorDialogController {
   dispose(): void
 }
 
-function activeTrigger(): HTMLElement | null {
-  return document.activeElement instanceof HTMLElement
-    ? document.activeElement
-    : null
-}
-
 export function createEditorDialogController(): EditorDialogController {
   const current = shallowRef<EditorDialogRequest | null>(null)
   const pending: EditorDialogRequest[] = []
   let disposed = false
   let restoreTarget: HTMLElement | null = null
+  let lastExternalFocus: HTMLElement | null = null
+
+  function isExternalFocusTarget(
+    target: EventTarget | null,
+  ): target is HTMLElement {
+    return (
+      target instanceof HTMLElement
+      && target !== document.body
+      && target !== document.documentElement
+      && target.closest('.editor-confirmation-dialog') === null
+    )
+  }
+
+  function rememberExternalFocus(event: FocusEvent): void {
+    if (isExternalFocusTarget(event.target)) {
+      lastExternalFocus = event.target
+    }
+  }
+
+  function activeTrigger(): HTMLElement | null {
+    return isExternalFocusTarget(document.activeElement)
+      ? document.activeElement
+      : lastExternalFocus
+  }
+
+  document.addEventListener('focusin', rememberExternalFocus)
 
   function activateNext(): void {
     if (
@@ -134,6 +154,7 @@ export function createEditorDialogController(): EditorDialogController {
     }
 
     disposed = true
+    document.removeEventListener('focusin', rememberExternalFocus)
     const active = current.value
     current.value = null
 
@@ -256,7 +277,7 @@ function beforeClose(done: () => void): void {
 }
 
 onBeforeUnmount(() => {
-  controller.dispose()
+  ownedController?.dispose()
 })
 
 defineExpose({

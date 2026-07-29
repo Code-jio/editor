@@ -25,12 +25,17 @@ const props = defineProps<{
   draftRevision: number
   validationIssues: readonly UserDataValidationIssue[]
   applying: boolean
+  disabled?: boolean
 }>()
 
 const emit = defineEmits<{
   'update:draft': [value: JsonObject, stamp: UserDataDraftWriteStamp]
   'update:json-text': [value: string, stamp: UserDataDraftWriteStamp]
   'validation-change': [issues: UserDataValidationIssue[]]
+  'invalid-edit': [
+    issues: UserDataValidationIssue[],
+    stamp: UserDataDraftWriteStamp,
+  ]
   'request-mode': [mode: EditorMode]
   apply: []
   cancel: []
@@ -77,6 +82,7 @@ const hasBlockingIssue = computed(() =>
 
 const canApply = computed(
   () =>
+    !props.disabled &&
     !props.applying &&
     !hasBlockingIssue.value &&
     (props.dirty || locallyChanged.value),
@@ -94,10 +100,30 @@ const hasGltfExtensions = computed(() => {
   )
 })
 
-function handleValidation(nextIssues: UserDataValidationIssue[]): void {
+function handleValidation(
+  nextIssues: UserDataValidationIssue[],
+  editStamp?: UserDataEditStamp,
+): void {
   localIssues.value = nextIssues
   switchBlocked.value = false
   emit('validation-change', nextIssues)
+  if (
+    props.mode !== 'form'
+    || editStamp === undefined
+    || !nextIssues.some((issue) => issue.severity === 'error')
+  ) {
+    return
+  }
+  const stamp = localWriteStamp(editStamp)
+  if (stamp === null) {
+    return
+  }
+  locallyChanged.value = true
+  emit(
+    'invalid-edit',
+    nextIssues.map((issue) => ({ ...issue })),
+    stamp,
+  )
 }
 
 function localWriteStamp(
@@ -162,6 +188,9 @@ function clearPendingFocusRequest(): void {
 
 function requestMode(mode: EditorMode, force = false): boolean {
   clearPendingFocusRequest()
+  if (props.disabled) {
+    return false
+  }
   if (!force && mode === props.mode) {
     return true
   }
@@ -207,6 +236,9 @@ function applyDraft(): void {
 }
 
 function cancelDraft(): void {
+  if (props.disabled) {
+    return
+  }
   locallyChanged.value = false
   localIssues.value = []
   switchBlocked.value = false
@@ -368,6 +400,7 @@ watch(
           aria-controls="metadata-form-panel"
           :aria-selected="mode === 'form'"
           :tabindex="mode === 'form' ? 0 : -1"
+          :disabled="disabled"
           @click="requestMode('form')"
           @keydown="handleModeKeydown($event, 'form')"
         >
@@ -382,6 +415,7 @@ watch(
           aria-controls="metadata-json-panel"
           :aria-selected="mode === 'json'"
           :tabindex="mode === 'json' ? 0 : -1"
+          :disabled="disabled"
           @click="requestMode('json')"
           @keydown="handleModeKeydown($event, 'json')"
         >
@@ -421,6 +455,7 @@ watch(
           :selection-key="selectionKey"
           :reset-generation="editResetGeneration"
           :sync-revision="draftRevision"
+          :readonly="disabled"
           @change="handleFormChange"
           @validation-change="handleValidation"
         />
@@ -437,6 +472,7 @@ watch(
           :selection-key="selectionKey"
           :reset-generation="editResetGeneration"
           :sync-revision="draftRevision"
+          :readonly="disabled"
           @update:model-value="handleJsonText"
           @change="handleJsonChange"
           @validation-change="handleValidation"
@@ -462,6 +498,7 @@ watch(
           class="cancel-button"
           data-testid="cancel"
           type="button"
+          :disabled="disabled"
           @click="cancelDraft"
         >
           Cancel

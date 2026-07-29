@@ -1,68 +1,329 @@
 <script setup lang="ts">
+import { getActivePinia } from 'pinia'
+import {
+  computed,
+  onBeforeUnmount,
+  ref,
+  watch,
+} from 'vue'
+
+import EditorDialogHost, {
+  createEditorDialogController,
+} from '@/components/editor/EditorDialogHost.vue'
+import EditorShell from '@/components/editor/EditorShell.vue'
+import EditorToolbar from '@/components/editor/EditorToolbar.vue'
+import ModelLoadQueuePanel from '@/components/editor/ModelLoadQueuePanel.vue'
+import ModelStatusBar from '@/components/editor/ModelStatusBar.vue'
+import ModelViewport from '@/components/editor/ModelViewport.vue'
+import SceneTreePanel from '@/components/editor/SceneTreePanel.vue'
+import UserDataInspector from '@/components/editor/UserDataInspector.vue'
+import { provideEditorSession } from '@/composables/useEditorSession'
+import { createEditorSession } from '@/editor/createEditorSession'
+import type {
+  ModelId,
+  ObjectUuid,
+  UserDataDraftWriteStamp,
+} from '@/types/editor'
+import type { UserDataValidationIssue } from '@/types/errors'
+import type { JsonObject } from '@/types/json'
+
 import { APP_TITLE } from './appMeta'
+
+const pinia = getActivePinia()
+if (pinia === undefined) {
+  throw new Error('The model editor requires Pinia before App is mounted.')
+}
+
+const dialogController = createEditorDialogController()
+const session = createEditorSession({
+  pinia,
+  confirmation: dialogController.gateway,
+})
+const store = session.store
+
+provideEditorSession(session)
+
+const treeSearchQuery = ref('')
+const expandedTreeKeys = ref<string[] | undefined>()
+const viewportError = ref<string | null>(null)
+let feedbackSequence = 0
+
+const totalBytes = computed(() =>
+  store.models.reduce((total, model) => total + model.byteLength, 0),
+)
+
+const queueActionsDisabled = computed(
+  () =>
+    store.workspacePhase === 'exporting'
+    || store.operationFlags.isRemovingModel
+    || store.operationFlags.isClearingWorkspace,
+)
+
+const busy = computed(
+  () =>
+    store.workspacePhase === 'exporting'
+    || store.operationFlags.isApplyingDraft
+    || store.operationFlags.isRemovingModel
+    || store.operationFlags.isClearingWorkspace,
+)
+
+const inspectorDisabled = computed(() => busy.value)
+
+const busyLabel = computed(() => {
+  if (store.workspacePhase === 'exporting') {
+    return '正在生成 GLB'
+  }
+  if (store.operationFlags.isApplyingDraft) {
+    return '正在应用 userData'
+  }
+  if (store.operationFlags.isRemovingModel) {
+    return '正在移除模型'
+  }
+  if (store.operationFlags.isClearingWorkspace) {
+    return '正在清空工作区'
+  }
+  return '正在处理'
+})
+
+function reportInteractionError(
+  title: string,
+): void {
+  store.addFeedback({
+    id: `app-interaction:${++feedbackSequence}`,
+    level: 'error',
+    title,
+    detail: '操作未能完成，请查看工作区状态并重试。',
+    persistent: true,
+  })
+}
+
+function runSessionOperation(
+  operation: () => Promise<unknown>,
+): void {
+  // Session owns diagnostics and user-facing feedback for domain failures.
+  // Consume the rejection here so template event handlers never leak it.
+  void operation().catch(() => undefined)
+}
+
+function appendFiles(files: File[]): void {
+  try {
+    session.appendFiles(files)
+  } catch {
+    reportInteractionError('模型批次未能加入队列')
+  }
+}
+
+function requestSelection(uuid: ObjectUuid): void {
+  runSessionOperation(() => session.requestSelection(uuid))
+}
+
+function exportModel(modelId: ModelId): void {
+  runSessionOperation(() => session.exportModel(modelId))
+}
+
+function updateStructuredDraft(
+  value: JsonObject,
+  stamp: UserDataDraftWriteStamp,
+): void {
+  // Form emits a JSON-text mirror with the same stamp. Commit only its
+  // structured primary event so one user edit produces one Store write.
+  if (store.userDataEditorMode === 'form') {
+    session.updateStructuredUserDataDraft(value, stamp)
+  }
+}
+
+function updateJsonDraft(
+  value: string,
+  stamp: UserDataDraftWriteStamp,
+): void {
+  // JSON emits a parsed-draft mirror when valid. The text event is primary
+  // because it must also preserve invalid source text.
+  if (store.userDataEditorMode === 'json') {
+    session.updateJsonUserDataDraft(value, stamp)
+  }
+}
+
+function updateInvalidFormDraft(
+  issues: UserDataValidationIssue[],
+  stamp: UserDataDraftWriteStamp,
+): void {
+  if (store.userDataEditorMode === 'form') {
+    session.updateInvalidUserDataDraft(issues, stamp)
+  }
+}
+
+function toggleQueue(): void {
+  store.updateLayout({
+    queueTrayOpen: !store.layout.queueTrayOpen,
+  })
+}
+
+function retryQueueItem(queueItemId: Parameters<
+  typeof session.retryQueueItem
+>[0]): void {
+  try {
+    session.retryQueueItem(queueItemId)
+  } catch {
+    reportInteractionError('无法重试队列项')
+  }
+}
+
+function removeQueueItem(queueItemId: Parameters<
+  typeof session.removeQueueItem
+>[0]): void {
+  try {
+    session.removeQueueItem(queueItemId)
+  } catch {
+    reportInteractionError('无法移除队列项')
+  }
+}
+
+watch(
+  () => store.workspaceGeneration,
+  () => {
+    treeSearchQuery.value = ''
+    expandedTreeKeys.value = undefined
+  },
+)
+
+onBeforeUnmount(() => {
+  dialogController.dispose()
+  session.dispose()
+})
 </script>
 
 <template>
-  <main
-    class="scaffold"
-    aria-labelledby="app-title"
+  <EditorShell
+    :layout="store.layout"
+    :can-add-batch="store.operationAvailability.canAddBatch"
+    :has-models="store.hasModels"
+    :viewport-blocked="viewportError !== null"
+    :busy="busy"
+    :busy-label="busyLabel"
+    :feedback="store.feedback"
+    @update:layout="store.updateLayout($event)"
+    @add-files="appendFiles"
+    @dismiss-feedback="store.dismissFeedback($event)"
   >
-    <p class="scaffold__eyebrow">
-      LOCAL 3D WORKSPACE
-    </p>
-    <h1 id="app-title">
-      {{ APP_TITLE }}
-    </h1>
-    <p>
-      工程骨架已就绪，模型编辑工作台正在装配。
-    </p>
-  </main>
+    <template #toolbar>
+      <h1 class="editor-app__title">
+        {{ APP_TITLE }}
+      </h1>
+      <EditorToolbar
+        :availability="store.operationAvailability"
+        :model-count="store.models.length"
+        :queue-count="store.queueItems.length"
+        :queue-tray-open="store.layout.queueTrayOpen"
+        @add-files="appendFiles"
+        @export-all="runSessionOperation(session.exportAll)"
+        @export-selected="
+          runSessionOperation(session.exportSelectedModel)
+        "
+        @remove-selected-model="
+          runSessionOperation(session.removeSelectedModel)
+        "
+        @clear-workspace="
+          runSessionOperation(session.clearWorkspace)
+        "
+        @fit-view="session.frameAll()"
+        @focus-selection="session.frameSelectedModel()"
+        @toggle-queue="toggleQueue"
+      />
+    </template>
+
+    <template #tree>
+      <SceneTreePanel
+        :nodes="store.sceneTree"
+        :selected-key="store.selectedUuid"
+        :search-query="treeSearchQuery"
+        :expanded-keys="expandedTreeKeys"
+        @request-select="requestSelection"
+        @export-model="exportModel"
+        @update:search-query="treeSearchQuery = $event"
+        @update:expanded-keys="expandedTreeKeys = $event"
+      />
+    </template>
+
+    <template #viewport>
+      <ModelViewport
+        :port="session"
+        :has-models="store.hasModels"
+        :disabled="!store.operationAvailability.canUseViewport"
+        :drop-disabled="
+          busy || !store.operationAvailability.canAddBatch
+        "
+        :show-empty-state="false"
+        @error-change="viewportError = $event"
+        @selection-error="
+          reportInteractionError('无法从视口选择对象')
+        "
+      />
+    </template>
+
+    <template #inspector>
+      <UserDataInspector
+        :selection="store.selectedObjectSummary"
+        :is-virtual-root="false"
+        :draft="store.userDataDraft"
+        :baseline="store.userDataBaseline"
+        :json-text="store.userDataJsonText"
+        :mode="store.userDataEditorMode"
+        :dirty="store.userDataDraftDirty"
+        :draft-revision="store.userDataDraftRevision"
+        :validation-issues="store.validationIssues"
+        :applying="store.operationFlags.isApplyingDraft"
+        :disabled="inspectorDisabled"
+        @update:draft="updateStructuredDraft"
+        @update:json-text="updateJsonDraft"
+        @invalid-edit="updateInvalidFormDraft"
+        @request-mode="
+          runSessionOperation(() => session.requestEditorMode($event))
+        "
+        @apply="
+          runSessionOperation(session.applyUserDataDraft)
+        "
+        @cancel="session.discardUserDataDraft()"
+      />
+    </template>
+
+    <template #queue>
+      <ModelLoadQueuePanel
+        :items="store.queueItems"
+        :open="store.layout.queueTrayOpen"
+        :actions-disabled="queueActionsDisabled"
+        @retry="retryQueueItem"
+        @remove="removeQueueItem"
+        @toggle="toggleQueue"
+      />
+    </template>
+
+    <template #status>
+      <ModelStatusBar
+        :model-count="store.models.length"
+        :total-bytes="totalBytes"
+        :statistics="store.aggregateStatistics"
+        :queue-items="store.queueItems"
+        :queue-phase="store.queuePhase"
+        :workspace-phase="store.workspacePhase"
+      />
+    </template>
+
+    <template #dialogs>
+      <EditorDialogHost :controller="dialogController" />
+    </template>
+  </EditorShell>
 </template>
 
-<style>
-:root {
-  color: #d8e1ea;
-  background: #0b0f14;
-  font-family: 'IBM Plex Sans', sans-serif;
-}
-
-* {
-  box-sizing: border-box;
-}
-
-body {
-  min-width: 320px;
-  min-height: 100vh;
-  margin: 0;
-}
-
-.scaffold {
-  display: grid;
-  min-height: 100vh;
-  place-content: center;
-  padding: 32px;
-  background:
-    linear-gradient(rgb(255 255 255 / 2%) 1px, transparent 1px),
-    linear-gradient(90deg, rgb(255 255 255 / 2%) 1px, transparent 1px),
-    #0b0f14;
-  background-size: 32px 32px;
-  text-align: center;
-}
-
-.scaffold__eyebrow {
-  color: #38bdf8;
-  font-family: 'IBM Plex Mono', monospace;
-  font-size: 12px;
-  letter-spacing: 0.16em;
-}
-
-.scaffold h1 {
-  margin: 8px 0;
-  font-size: clamp(28px, 5vw, 56px);
-  font-weight: 500;
-}
-
-.scaffold p:last-child {
-  color: #8fa0b2;
+<style scoped>
+.editor-app__title {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
 }
 </style>

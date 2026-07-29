@@ -1,0 +1,61 @@
+# Model Metadata Workbench
+
+基于 Vue 3、Vite、Three.js、Pinia 和 Element Plus 的浏览器本地模型
+`userData` 编辑器。
+
+## 功能
+
+- 一次拖入一个或多个 GLB、glTF、FBX、OBJ 主模型及其本地依赖；
+- 多模型按可见队列严格串行加载，单项失败不阻断后续模型；
+- 以模型根分组的完整对象树，展示对象类型、来源、统计和 `userData` 数量；
+- 场景树与 Three.js 视口双向选择；
+- 表单和完整 JSON 两种 `userData` 编辑模式；
+- 未应用草稿、非法输入和未导出修改保护；
+- 导出选中模型或全部模型为 GLB；
+- 导出的根节点及子节点保留已经应用的 JSON 兼容 `userData`。
+
+文件只在当前浏览器页面内处理，不上传到服务端，也不提供持久化工作区。
+
+## 本地运行
+
+要求 Node.js 20.19 或更高版本，以及 pnpm 11.9。
+
+```powershell
+pnpm install
+pnpm dev
+```
+
+然后在桌面浏览器打开 Vite 输出的本地地址。编辑器要求窗口宽度至少为
+800px；1024px 以下使用单侧栏紧凑模式。
+
+## 使用流程
+
+1. 将模型和同批次依赖文件一起拖入中央区域，或点击“加载模型”；
+2. 等待队列完成，失败项可以重试或移除；
+3. 在场景树或视口选择对象；
+4. 使用 Form 或 JSON 编辑 `userData`，然后点击 Apply；
+5. 使用“导出选中”或“导出全部”生成 GLB。
+
+导出由 Three.js `GLTFExporter.parseAsync()` 完成。应用修改时，编辑器把规范化
+后的 JSON 对象写回目标 `Object3D.userData`；GLTFExporter 会将这些值写入 glTF
+节点的 `extras`，重新通过 `GLTFLoader` 加载后恢复到对应对象的 `userData`。
+
+`userData.gltfExtensions` 具有导出器特殊语义。本版本不提供自定义 glTF 扩展
+创作能力，检测到该字段时会显示说明并在导出预检中警告。
+
+## 质量检查
+
+```powershell
+pnpm fixtures:check
+pnpm lint
+pnpm typecheck
+pnpm test
+pnpm test:coverage
+pnpm test:e2e
+pnpm build
+```
+
+确定性测试模型位于 `tests/fixtures/generated/`，由
+`tests/fixtures/generate-fixtures.mjs` 生成，不包含第三方模型资产。
+
+详细需求、软件设计和实施记录位于 `docs/superpowers/`。

@@ -40,7 +40,10 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   change: [value: JsonObject, stamp: UserDataEditStamp]
-  'validation-change': [issues: UserDataValidationIssue[]]
+  'validation-change': [
+    issues: UserDataValidationIssue[],
+    stamp?: UserDataEditStamp,
+  ]
 }>()
 
 const componentId = useId()
@@ -66,15 +69,22 @@ function resetAcknowledgementHistory(
   signatureHistory.clear()
 }
 
-function recordLocalSignature(signature: string): UserDataEditStamp {
+function nextLocalStamp(): UserDataEditStamp {
   localSequence += 1
   latestLocalSequence = localSequence
   revisionSealed = false
-  recordBoundedFingerprint(signatureHistory, signature, localSequence)
   return {
     draftRevision: activeSyncRevision,
     sequence: localSequence,
   }
+}
+
+function recordLocalSignature(
+  signature: string,
+  stamp = nextLocalStamp(),
+): UserDataEditStamp {
+  recordBoundedFingerprint(signatureHistory, signature, stamp.sequence)
+  return stamp
 }
 
 function shouldAcceptSynchronizedValue(
@@ -189,9 +199,12 @@ function markRowError(row: FieldRow, message: string): void {
   row.error = row.error ?? message
 }
 
-function emitIssues(nextIssues: UserDataValidationIssue[]): void {
+function emitIssues(
+  nextIssues: UserDataValidationIssue[],
+  stamp?: UserDataEditStamp,
+): void {
   issues.value = nextIssues
-  emit('validation-change', nextIssues)
+  emit('validation-change', nextIssues, stamp)
 }
 
 function parseRowValue(
@@ -243,6 +256,8 @@ function commitRows(): void {
     return
   }
 
+  const stamp = nextLocalStamp()
+
   for (const row of rows.value) {
     row.error = null
   }
@@ -280,7 +295,7 @@ function commitRows(): void {
   }
 
   if (nextIssues.length > 0) {
-    emitIssues(nextIssues)
+    emitIssues(nextIssues, stamp)
     return
   }
 
@@ -295,7 +310,7 @@ function commitRows(): void {
       markRowError(affectedRow, codecIssue.message)
     }
   }
-  emitIssues(codecIssues)
+  emitIssues(codecIssues, stamp)
 
   if (codecIssues.some((codecIssue) => codecIssue.severity === 'error')) {
     return
@@ -303,7 +318,7 @@ function commitRows(): void {
 
   const normalized = userDataCodec.normalize(candidate)
   const signature = JSON.stringify(normalized)
-  const stamp = recordLocalSignature(signature)
+  recordLocalSignature(signature, stamp)
   emit('change', normalized, stamp)
 }
 

@@ -494,6 +494,9 @@ describe('ModelLoadQueue', () => {
       progress: null,
       error: null,
     })
+    expect(getItem(queue, retryId).stableOrder).toBeGreaterThan(
+      getItem(queue, aheadId).stableOrder,
+    )
     expect(retain).toHaveBeenCalledTimes(2)
 
     ahead.gate.resolve()
