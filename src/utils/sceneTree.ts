@@ -97,7 +97,7 @@ function createObjectNode(frame: ProjectionFrame): SceneTreeNodeDto {
   const isDirtyModel =
     frame.model.contentRevision !== frame.model.exportedRevision
 
-  return {
+  const node: SceneTreeNodeDto = {
     key: frame.object.uuid,
     kind: 'object',
     modelId: frame.model.modelId,
@@ -118,6 +118,14 @@ function createObjectNode(frame: ProjectionFrame): SceneTreeNodeDto {
     ),
     children: [],
   }
+
+  if (frame.isModelRoot) {
+    node.sourceFormat = frame.model.source.format
+    node.sourceByteLength = frame.model.source.byteLength
+    node.modelStatistics = { ...frame.model.statistics }
+  }
+
+  return node
 }
 
 function createVirtualRoot(): SceneTreeNodeDto {

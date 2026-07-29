@@ -120,8 +120,8 @@ function createInitialState(): EditorStoreState {
     },
     feedback: [],
     layout: {
-      leftPanelWidth: 320,
-      rightPanelWidth: 360,
+      leftPanelWidth: 300,
+      rightPanelWidth: 380,
       queueTrayOpen: false,
     },
   }
@@ -291,6 +291,10 @@ function cloneJsonObject(source: JsonObject): JsonObject {
 function cloneSceneTreeNode(source: SceneTreeNodeDto): SceneTreeNodeDto {
   return {
     ...source,
+    modelStatistics:
+      source.modelStatistics === undefined
+        ? undefined
+        : { ...source.modelStatistics },
     children: [],
   }
 }

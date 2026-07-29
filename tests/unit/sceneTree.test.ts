@@ -229,6 +229,37 @@ describe('scene-tree projection', () => {
     expect(childNode?.searchableText).toContain('semanticrole')
   })
 
+  it('projects root-only source format, size, and model statistics for inspection', () => {
+    const root = new Group()
+    root.name = 'Factory'
+    const child = new Object3D()
+    root.add(child)
+    const model = createModel('factory-details', root)
+    model.source.format = 'obj'
+    model.source.byteLength = 1_536
+    model.statistics = {
+      nodeCount: 12,
+      meshCount: 6,
+      triangleCount: 45_678,
+      materialCount: 4,
+      textureCount: 3,
+      animationCount: 0,
+    }
+
+    const projection = projectSceneTree([model])
+    const modelRoot = projection.nodes[0]?.children[0]
+    const childNode = modelRoot?.children[0]
+
+    expect(modelRoot).toMatchObject({
+      sourceFormat: 'obj',
+      sourceByteLength: 1_536,
+      modelStatistics: model.statistics,
+    })
+    expect(childNode).not.toHaveProperty('sourceFormat')
+    expect(childNode).not.toHaveProperty('sourceByteLength')
+    expect(childNode).not.toHaveProperty('modelStatistics')
+  })
+
   it('returns direct matches plus all ancestors needed to reveal them', () => {
     const root = new Group()
     root.name = 'Factory'
