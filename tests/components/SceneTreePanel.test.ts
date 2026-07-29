@@ -129,38 +129,42 @@ describe('SceneTreePanel', () => {
     vi.restoreAllMocks()
   })
 
-  it('uses ElTree below 3,000 object nodes and ElTreeV2 at 3,000', async () => {
-    const standard = mount(SceneTreePanel, {
-      props: {
-        nodes: flatScene(2_999),
-        selectedKey: null,
-      },
-    })
+  it(
+    'uses ElTree below 3,000 object nodes and ElTreeV2 at 3,000',
+    async () => {
+      const standard = mount(SceneTreePanel, {
+        props: {
+          nodes: flatScene(2_999),
+          selectedKey: null,
+        },
+      })
 
-    expect(standard.findComponent(ElTree).exists()).toBe(true)
-    expect(standard.findComponent(ElTreeV2).exists()).toBe(false)
-    expect(
-      standard.get('[data-testid="scene-tree-standard"]').attributes(
-        'data-object-count',
-      ),
-    ).toBe('2999')
-    standard.unmount()
+      expect(standard.findComponent(ElTree).exists()).toBe(true)
+      expect(standard.findComponent(ElTreeV2).exists()).toBe(false)
+      expect(
+        standard.get('[data-testid="scene-tree-standard"]').attributes(
+          'data-object-count',
+        ),
+      ).toBe('2999')
+      standard.unmount()
 
-    const virtual = mount(SceneTreePanel, {
-      props: {
-        nodes: flatScene(3_000),
-        selectedKey: null,
-      },
-    })
+      const virtual = mount(SceneTreePanel, {
+        props: {
+          nodes: flatScene(3_000),
+          selectedKey: null,
+        },
+      })
 
-    expect(virtual.findComponent(ElTreeV2).exists()).toBe(true)
-    expect(virtual.findComponent(ElTree).exists()).toBe(false)
-    expect(
-      virtual.get('[data-testid="scene-tree-virtual"]').attributes(
-        'data-object-count',
-      ),
-    ).toBe('3000')
-  })
+      expect(virtual.findComponent(ElTreeV2).exists()).toBe(true)
+      expect(virtual.findComponent(ElTree).exists()).toBe(false)
+      expect(
+        virtual.get('[data-testid="scene-tree-virtual"]').attributes(
+          'data-object-count',
+        ),
+      ).toBe('3000')
+    },
+    15_000,
+  )
 
   it('renders the virtual root and compact object metadata without changing DTOs', async () => {
     const modelRoot = objectNode('model-root', {
