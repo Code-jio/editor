@@ -111,8 +111,6 @@ export class SelectionController {
     const object = uuid === null ? undefined : this.options.resolveObject(uuid)
     this.selectedUuid = object === undefined ? null : uuid
 
-    console.log(object, "object");
-
     if (object !== undefined) {
       try {
         const helper = new THREE.BoxHelper(object, 0x35c9ff)

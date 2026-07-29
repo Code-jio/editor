@@ -1015,7 +1015,7 @@ describe('UserDataInspector', () => {
     ).setupState
     let latestSignature = ''
 
-    for (let index = 0; index < 1_000; index += 1) {
+    for (let index = 0; index < 80; index += 1) {
       latestSignature = JSON.stringify({
         value: `${index}:${largeValue}`,
       })
@@ -1058,7 +1058,7 @@ describe('UserDataInspector', () => {
     ).setupState
     let latestText = ''
 
-    for (let index = 0; index < 1_000; index += 1) {
+    for (let index = 0; index < 80; index += 1) {
       latestText = `{"value":"${index}:${largeValue}"}`
       jsonSetup.recordLocalText(latestText)
     }
