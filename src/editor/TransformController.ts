@@ -1,6 +1,10 @@
 import * as THREE from 'three'
 
-import type { ObjectUuid, TransformMode } from '@/types/editor'
+import type {
+  ObjectUuid,
+  TransformMode,
+  TransformSelectionState,
+} from '@/types/editor'
 
 export type TransformControlsEventType =
   | 'change'
@@ -40,11 +44,6 @@ export interface ObjectTransformSnapshot {
   readonly position: readonly [number, number, number]
   readonly quaternion: readonly [number, number, number, number]
   readonly scale: readonly [number, number, number]
-}
-
-export interface TransformSelectionState {
-  readonly transformable: boolean
-  readonly resettable: boolean
 }
 
 export interface TransformControllerOptions {

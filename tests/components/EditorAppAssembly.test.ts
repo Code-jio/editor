@@ -65,6 +65,9 @@ function createSessionDouble(): EditorSession {
       objectType: 'Group',
       hierarchyPath: 'Machine',
     },
+    transformMode: 'translate' as const,
+    selectedTransformable: true,
+    selectedTransformResettable: true,
     userDataDraft: { owner: 'assembly' },
     userDataBaseline: { owner: 'assembly' },
     userDataJsonText: '{\n  "owner": "assembly"\n}',
@@ -102,6 +105,8 @@ function createSessionDouble(): EditorSession {
       canClearWorkspace: true,
       canRetryQueueItems: false,
       canRemoveQueueItems: false,
+      canTransformSelection: true,
+      canResetSelectedTransform: true,
       canUseViewport: true,
     },
     updateLayout: vi.fn(),
@@ -114,6 +119,7 @@ function createSessionDouble(): EditorSession {
     mountViewport: vi.fn(),
     unmountViewport: vi.fn(),
     resizeViewport: vi.fn(),
+    setTransformInteractionEnabled: vi.fn(),
     requestViewportSelection: vi.fn(async () => true),
     appendFiles: vi.fn(),
     requestSelection: vi.fn(async () => true),
@@ -132,6 +138,8 @@ function createSessionDouble(): EditorSession {
     removeQueueItem: vi.fn(),
     frameAll: vi.fn(),
     frameSelectedModel: vi.fn(),
+    setTransformMode: vi.fn(),
+    resetSelectedTransform: vi.fn(() => true),
     dispose: vi.fn(),
   } as unknown as EditorSession
 }
@@ -226,6 +234,8 @@ describe('Editor app assembly', () => {
     toolbar.vm.$emit('clear-workspace')
     toolbar.vm.$emit('fit-view')
     toolbar.vm.$emit('focus-selection')
+    toolbar.vm.$emit('transform-mode', 'rotate')
+    toolbar.vm.$emit('reset-selected-transform')
     tree.vm.$emit('request-select', objectUuid)
     tree.vm.$emit('export-model', modelId)
     queue.vm.$emit('retry', 'queue-1')
@@ -280,6 +290,8 @@ describe('Editor app assembly', () => {
     expect(session.clearWorkspace).toHaveBeenCalledTimes(1)
     expect(session.frameAll).toHaveBeenCalledTimes(1)
     expect(session.frameSelectedModel).toHaveBeenCalledTimes(1)
+    expect(session.setTransformMode).toHaveBeenCalledWith('rotate')
+    expect(session.resetSelectedTransform).toHaveBeenCalledTimes(1)
     expect(session.requestSelection).toHaveBeenCalledWith(objectUuid)
     expect(session.exportModel).toHaveBeenCalledWith(modelId)
     expect(session.retryQueueItem).toHaveBeenCalledWith('queue-1')
@@ -298,12 +310,18 @@ describe('Editor app assembly', () => {
     session.store.workspacePhase = 'exporting'
     await wrapper.vm.$nextTick()
 
-    expect(wrapper.findComponent(ModelViewport).props('disabled')).toBe(false)
+    session.store.operationAvailability.canUseViewport = false
+    await wrapper.vm.$nextTick()
+
+    expect(wrapper.findComponent(ModelViewport).props('disabled')).toBe(true)
     expect(wrapper.findComponent(ModelViewport).props('dropDisabled')).toBe(
       true,
     )
     expect(wrapper.findComponent(UserDataInspector).props('disabled')).toBe(
       true,
+    )
+    expect(session.setTransformInteractionEnabled).toHaveBeenLastCalledWith(
+      false,
     )
   })
 })

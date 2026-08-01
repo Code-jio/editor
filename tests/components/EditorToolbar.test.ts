@@ -17,6 +17,8 @@ function availability(
     canClearWorkspace: true,
     canRetryQueueItems: true,
     canRemoveQueueItems: true,
+    canTransformSelection: true,
+    canResetSelectedTransform: true,
     canUseViewport: true,
     ...overrides,
   }
@@ -33,6 +35,7 @@ describe('EditorToolbar', () => {
         modelCount: 2,
         queueCount: 3,
         queueTrayOpen: false,
+        transformMode: 'translate',
       },
     })
 
@@ -67,6 +70,7 @@ describe('EditorToolbar', () => {
         modelCount: 1,
         queueCount: 0,
         queueTrayOpen: true,
+        transformMode: 'translate',
       },
     })
 
@@ -92,6 +96,51 @@ describe('EditorToolbar', () => {
     pickerSpy.mockRestore()
   })
 
+  it('emits enabled transform modes and reset while exposing the active mode', async () => {
+    const wrapper = mount(EditorToolbar, {
+      props: {
+        availability: availability(),
+        modelCount: 1,
+        queueCount: 0,
+        queueTrayOpen: false,
+        transformMode: 'rotate',
+      },
+    })
+
+    expect(
+      wrapper.get('button[name="transform-rotate"]').attributes(
+        'aria-pressed',
+      ),
+    ).toBe('true')
+    expect(
+      wrapper.get('button[name="transform-translate"]').attributes(
+        'aria-pressed',
+      ),
+    ).toBe('false')
+
+    await wrapper.get('button[name="transform-translate"]').trigger('click')
+    await wrapper.get('button[name="reset-selected-transform"]').trigger('click')
+    expect(wrapper.emitted('transform-mode')).toEqual([['translate']])
+    expect(wrapper.emitted('reset-selected-transform')).toHaveLength(1)
+
+    await wrapper.setProps({
+      availability: availability({
+        canTransformSelection: false,
+        canResetSelectedTransform: false,
+      }),
+    })
+    for (const name of [
+      'transform-translate',
+      'transform-rotate',
+      'transform-scale',
+      'reset-selected-transform',
+    ]) {
+      expect(
+        wrapper.get(`button[name="${name}"]`).attributes('disabled'),
+      ).toBeDefined()
+    }
+  })
+
   it('keeps a keyboard-operable multi-file input and preserves file order', async () => {
     const wrapper = mount(EditorToolbar, {
       props: {
@@ -99,6 +148,7 @@ describe('EditorToolbar', () => {
         modelCount: 0,
         queueCount: 0,
         queueTrayOpen: false,
+        transformMode: 'translate',
       },
     })
     const input = wrapper.get<HTMLInputElement>('input[type="file"]')

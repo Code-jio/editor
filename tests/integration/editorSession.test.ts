@@ -386,6 +386,51 @@ describe('EditorSession transactions', () => {
     expect(harness.session.store.sceneTree[0]?.children).toHaveLength(2)
   })
 
+  it('synchronizes selected-part transform capability, mode, disablement, reset, and dirty revision', async () => {
+    const root = createModelRoot('Assembly')
+    const part = new THREE.Mesh(
+      new THREE.BoxGeometry(),
+      new THREE.MeshBasicMaterial(),
+    )
+    part.name = 'MovablePart'
+    part.position.set(1, 2, 3)
+    root.add(part)
+    const originalPosition = part.position.clone()
+    const harness = createHarness()
+    harness.adapter.enqueue(adapterResult(root))
+
+    appendGlbs(harness.session, 'assembly')
+    await waitForModels(harness.session, 1)
+    expect(harness.session.store.selectedTransformable).toBe(false)
+
+    expect(
+      await harness.session.requestSelection(part.uuid as ObjectUuid),
+    ).toBe(true)
+    expect(harness.session.store.selectedTransformable).toBe(true)
+    expect(harness.session.store.selectedTransformResettable).toBe(false)
+
+    harness.session.setTransformMode('scale')
+    expect(harness.session.store.transformMode).toBe('scale')
+
+    harness.session.setTransformInteractionEnabled(false)
+    part.position.set(9, 8, 7)
+    expect(harness.session.resetSelectedTransform()).toBe(false)
+    expect(part.position.toArray()).toEqual([9, 8, 7])
+
+    harness.session.setTransformInteractionEnabled(true)
+    expect(harness.session.resetSelectedTransform()).toBe(true)
+    expect(part.position.equals(originalPosition)).toBe(true)
+    expect(harness.session.store.models[0]?.contentRevision).toBe(1)
+    expect(harness.session.store.models[0]?.isDirty).toBe(true)
+    expect(harness.session.store.selectedTransformResettable).toBe(false)
+
+    expect(
+      await harness.session.requestSelection(root.uuid as ObjectUuid),
+    ).toBe(true)
+    expect(harness.session.store.selectedTransformable).toBe(false)
+    harness.session.dispose()
+  })
+
   it('shares one draft guard across tree and viewport apply, discard, cancel, and invalid JSON branches', async () => {
     const root = createModelRoot('DraftRoot')
     const first = new THREE.Mesh(

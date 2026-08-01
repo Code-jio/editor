@@ -13,6 +13,11 @@ export type ObjectUuid = Brand<string, 'ObjectUuid'>
 
 export type TransformMode = 'translate' | 'rotate' | 'scale'
 
+export interface TransformSelectionState {
+  readonly transformable: boolean
+  readonly resettable: boolean
+}
+
 export interface OperationToken {
   workspaceGeneration: number
   operationId: string

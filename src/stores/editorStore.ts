@@ -10,6 +10,8 @@ import type {
   ObjectUuid,
   SceneTreeNodeDto,
   SelectedObjectDto,
+  TransformMode,
+  TransformSelectionState,
   UserDataDraftWriteStamp,
 } from '@/types/editor'
 import type { UserDataValidationIssue } from '@/types/errors'
@@ -43,6 +45,8 @@ export interface OperationAvailability {
   canClearWorkspace: boolean
   canRetryQueueItems: boolean
   canRemoveQueueItems: boolean
+  canTransformSelection: boolean
+  canResetSelectedTransform: boolean
   canUseViewport: boolean
 }
 
@@ -65,6 +69,9 @@ export interface EditorStoreState {
   selectedUuid: ObjectUuid | null
   selectedModelId: ModelId | null
   selectedObjectSummary: SelectedObjectDto | null
+  transformMode: TransformMode
+  selectedTransformable: boolean
+  selectedTransformResettable: boolean
   userDataDraft: JsonObject | null
   userDataBaseline: JsonObject | null
   userDataJsonText: string
@@ -110,6 +117,9 @@ function createInitialState(): EditorStoreState {
     selectedUuid: null,
     selectedModelId: null,
     selectedObjectSummary: null,
+    transformMode: 'translate',
+    selectedTransformable: false,
+    selectedTransformResettable: false,
     userDataDraft: null,
     userDataBaseline: null,
     userDataJsonText: '',
@@ -182,6 +192,15 @@ function getOperationAvailability(
     && !isClearingWorkspace
   const queueActionsAvailable =
     !isExporting && !isRemovingModel && !isClearingWorkspace
+  const viewportAvailable =
+    !isExporting
+    && !isApplyingDraft
+    && !isRemovingModel
+    && !isClearingWorkspace
+  const transformAvailable =
+    hasSelectedObject
+    && state.selectedTransformable
+    && viewportAvailable
 
   return {
     canAddBatch: !isExporting && !isRemovingModel && !isClearingWorkspace,
@@ -217,7 +236,10 @@ function getOperationAvailability(
           || item.status === 'failed'
           || item.status === 'cancelled',
       ),
-    canUseViewport: true,
+    canTransformSelection: transformAvailable,
+    canResetSelectedTransform:
+      transformAvailable && state.selectedTransformResettable,
+    canUseViewport: viewportAvailable,
   }
 }
 
@@ -420,10 +442,22 @@ export const useEditorStore = defineStore('editor', {
       this.userDataLocalWriteSequence = 0
     },
 
+    setTransformMode(mode: TransformMode): void {
+      this.transformMode = mode
+    },
+
+    setTransformSelectionState(state: TransformSelectionState): void {
+      this.selectedTransformable = state.transformable
+      this.selectedTransformResettable =
+        state.transformable && state.resettable
+    },
+
     clearSelection(): void {
       this.selectedUuid = null
       this.selectedModelId = null
       this.selectedObjectSummary = null
+      this.selectedTransformable = false
+      this.selectedTransformResettable = false
       this.resetDraft()
     },
 

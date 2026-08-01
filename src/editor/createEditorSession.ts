@@ -46,6 +46,7 @@ import type {
   OperationToken,
   QueueItemId,
   SelectedObjectDto,
+  TransformMode,
   UserDataDraftWriteStamp,
 } from '@/types/editor'
 import type { UserDataValidationIssue } from '@/types/errors'
@@ -69,6 +70,8 @@ interface SelectionTransactionSnapshot {
   readonly modelId: ModelId | null
   readonly summary: SelectedObjectDto | null
   readonly draft: UserDataDraftState
+  readonly selectedTransformable: boolean
+  readonly selectedTransformResettable: boolean
 }
 
 type DraftGuardReason =
@@ -140,6 +143,9 @@ export interface EditorSession {
   removeQueueItem(id: QueueItemId): void
   frameAll(): void
   frameSelectedModel(): void
+  setTransformMode(mode: TransformMode): void
+  resetSelectedTransform(): boolean
+  setTransformInteractionEnabled(enabled: boolean): void
   dispose(): void
 }
 
@@ -634,6 +640,8 @@ export function createEditorSession(
           (issue) => ({ ...issue }),
         ),
       },
+      selectedTransformable: store.selectedTransformable,
+      selectedTransformResettable: store.selectedTransformResettable,
     })
 
   const restoreSelectionSnapshot = (
@@ -681,6 +689,13 @@ export function createEditorSession(
         () => {
           store.validationIssues = issues
         },
+        () => {
+          store.selectedTransformable = snapshot.selectedTransformable
+        },
+        () => {
+          store.selectedTransformResettable =
+            snapshot.selectedTransformResettable
+        },
       ],
       'Selection Store rollback was incomplete.',
     )
@@ -693,6 +708,14 @@ export function createEditorSession(
     })
     safeStoreCall(() => {
       store.setSceneTree(projectSceneTree(models).nodes)
+    })
+  }
+
+  const syncTransformSelectionState = (): void => {
+    safeStoreCall(() => {
+      store.setTransformSelectionState(
+        engine.getTransformSelectionState(),
+      )
     })
   }
 
@@ -841,6 +864,9 @@ export function createEditorSession(
         // selected UUID.
         store.setDraftState(nextDraft!)
       }
+      store.setTransformSelectionState(
+        engine.getTransformSelectionState(),
+      )
     } catch (error: unknown) {
       const rollbackErrors: unknown[] = []
       try {
@@ -939,6 +965,7 @@ export function createEditorSession(
 
   const unsubscribeEngine = engine.subscribe(() => {
     syncModelsAndTree()
+    syncTransformSelectionState()
   })
   constructionCleanup.push(unsubscribeEngine)
   const unsubscribeQueue = queue.subscribe(() => {
@@ -1761,6 +1788,39 @@ export function createEditorSession(
     frameSelectedModel: () => {
       if (!disposed && store.selectedModelId !== null) {
         engine.frameModel(store.selectedModelId)
+      }
+    },
+    setTransformMode: (mode) => {
+      if (disposed) {
+        return
+      }
+      engine.setTransformMode(mode)
+      safeStoreCall(() => {
+        store.setTransformMode(engine.getTransformMode())
+      })
+    },
+    resetSelectedTransform: () => {
+      if (disposed) {
+        return false
+      }
+      try {
+        const changed = engine.resetSelectedTransform()
+        syncModelsAndTree()
+        syncTransformSelectionState()
+        return changed
+      } catch (error: unknown) {
+        reportUserFailure(
+          'reset-selected-transform',
+          'Selected part could not be reset',
+          error,
+        )
+        return false
+      }
+    },
+    setTransformInteractionEnabled: (enabled) => {
+      if (!disposed) {
+        engine.setTransformInteractionEnabled(enabled)
+        syncTransformSelectionState()
       }
     },
     dispose: () => {

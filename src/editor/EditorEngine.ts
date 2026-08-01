@@ -21,7 +21,6 @@ import {
   type TransformControlsEvent,
   type TransformControlsEventType,
   type TransformControlsPort,
-  type TransformSelectionState,
 } from '@/editor/TransformController'
 import type {
   EditorWarning,
@@ -31,6 +30,7 @@ import type {
   ModelView,
   ObjectUuid,
   TransformMode,
+  TransformSelectionState,
   UserDataUpdateResult,
 } from '@/types/editor'
 import type { JsonObject } from '@/types/json'

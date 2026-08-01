@@ -236,6 +236,42 @@ describe('editor DTO store', () => {
     expect(store.selectedObjectSummary).toBeNull()
   })
 
+  it('tracks transform mode and selected-part capabilities across selection and busy state', () => {
+    const store = useEditorStore()
+
+    expect(store.transformMode).toBe('translate')
+    expect(store.selectedTransformable).toBe(false)
+    expect(store.selectedTransformResettable).toBe(false)
+
+    store.setModels([createSummary('model-a')])
+    store.setSelection(createSelection())
+    store.setTransformMode('rotate')
+    store.setTransformSelectionState({
+      transformable: true,
+      resettable: false,
+    })
+
+    expect(store.transformMode).toBe('rotate')
+    expect(store.operationAvailability.canTransformSelection).toBe(true)
+    expect(store.operationAvailability.canResetSelectedTransform).toBe(false)
+
+    store.setTransformSelectionState({
+      transformable: true,
+      resettable: true,
+    })
+    expect(store.operationAvailability.canResetSelectedTransform).toBe(true)
+
+    store.setWorkspacePhase('exporting')
+    expect(store.operationAvailability.canTransformSelection).toBe(false)
+    expect(store.operationAvailability.canResetSelectedTransform).toBe(false)
+    expect(store.operationAvailability.canUseViewport).toBe(false)
+
+    store.clearSelection()
+    expect(store.transformMode).toBe('rotate')
+    expect(store.selectedTransformable).toBe(false)
+    expect(store.selectedTransformResettable).toBe(false)
+  })
+
   it('tracks structured and raw JSON draft state without discarding parse issues', () => {
     const store = useEditorStore()
     const parseIssue: UserDataValidationIssue = {
@@ -515,6 +551,8 @@ describe('editor DTO store', () => {
       canClearWorkspace: false,
       canRetryQueueItems: false,
       canRemoveQueueItems: false,
+      canTransformSelection: false,
+      canResetSelectedTransform: false,
       canUseViewport: true,
     })
 
@@ -541,6 +579,8 @@ describe('editor DTO store', () => {
       canClearWorkspace: true,
       canRetryQueueItems: true,
       canRemoveQueueItems: true,
+      canTransformSelection: false,
+      canResetSelectedTransform: false,
       canUseViewport: true,
     })
 
@@ -556,6 +596,8 @@ describe('editor DTO store', () => {
       canClearWorkspace: true,
       canRetryQueueItems: true,
       canRemoveQueueItems: true,
+      canTransformSelection: false,
+      canResetSelectedTransform: false,
       canUseViewport: true,
     })
 
@@ -571,7 +613,9 @@ describe('editor DTO store', () => {
       canClearWorkspace: false,
       canRetryQueueItems: false,
       canRemoveQueueItems: false,
-      canUseViewport: true,
+      canTransformSelection: false,
+      canResetSelectedTransform: false,
+      canUseViewport: false,
     })
   })
 

@@ -214,6 +214,7 @@ onBeforeUnmount(() => {
         :model-count="store.models.length"
         :queue-count="store.queueItems.length"
         :queue-tray-open="store.layout.queueTrayOpen"
+        :transform-mode="store.transformMode"
         @add-files="appendFiles"
         @export-all="runSessionOperation(session.exportAll)"
         @export-selected="
@@ -227,6 +228,8 @@ onBeforeUnmount(() => {
         "
         @fit-view="session.frameAll()"
         @focus-selection="session.frameSelectedModel()"
+        @transform-mode="session.setTransformMode($event)"
+        @reset-selected-transform="session.resetSelectedTransform()"
         @toggle-queue="toggleQueue"
       />
     </template>

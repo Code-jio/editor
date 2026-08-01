@@ -2,12 +2,14 @@
 import { computed, ref } from 'vue'
 
 import type { OperationAvailability } from '@/stores/editorStore'
+import type { TransformMode } from '@/types/editor'
 
 const props = defineProps<{
   availability: OperationAvailability
   modelCount: number
   queueCount: number
   queueTrayOpen: boolean
+  transformMode: TransformMode
 }>()
 
 const emit = defineEmits<{
@@ -18,6 +20,8 @@ const emit = defineEmits<{
   'clear-workspace': []
   'fit-view': []
   'focus-selection': []
+  'transform-mode': [mode: TransformMode]
+  'reset-selected-transform': []
   'toggle-queue': []
 }>()
 
@@ -95,6 +99,69 @@ function handleFiles(event: Event): void {
         >
           队列
           <span class="editor-command__count">{{ queueCount }}</span>
+        </button>
+      </div>
+
+      <span
+        class="editor-toolbar__divider"
+        aria-hidden="true"
+      />
+
+      <div
+        class="editor-toolbar__group"
+        aria-label="零件变换"
+      >
+        <button
+          name="transform-translate"
+          type="button"
+          class="editor-command"
+          :class="{
+            'editor-command--active': transformMode === 'translate',
+          }"
+          :aria-pressed="transformMode === 'translate'"
+          :disabled="!availability.canTransformSelection"
+          title="平移选中零件"
+          @click="emit('transform-mode', 'translate')"
+        >
+          平移
+        </button>
+        <button
+          name="transform-rotate"
+          type="button"
+          class="editor-command"
+          :class="{
+            'editor-command--active': transformMode === 'rotate',
+          }"
+          :aria-pressed="transformMode === 'rotate'"
+          :disabled="!availability.canTransformSelection"
+          title="旋转选中零件"
+          @click="emit('transform-mode', 'rotate')"
+        >
+          旋转
+        </button>
+        <button
+          name="transform-scale"
+          type="button"
+          class="editor-command"
+          :class="{
+            'editor-command--active': transformMode === 'scale',
+          }"
+          :aria-pressed="transformMode === 'scale'"
+          :disabled="!availability.canTransformSelection"
+          title="缩放选中零件"
+          @click="emit('transform-mode', 'scale')"
+        >
+          缩放
+        </button>
+        <button
+          name="reset-selected-transform"
+          type="button"
+          class="editor-command"
+          :disabled="!availability.canResetSelectedTransform"
+          title="恢复选中零件导入时的局部变换"
+          @click="emit('reset-selected-transform')"
+        >
+          重置零件
         </button>
       </div>
 

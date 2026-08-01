@@ -62,6 +62,7 @@ function viewportPort(
     }),
     unmountViewport: vi.fn(),
     resizeViewport: vi.fn(),
+    setTransformInteractionEnabled: vi.fn(),
     requestViewportSelection: vi.fn(async () => true),
     appendFiles: vi.fn(),
     ...overrides,
@@ -121,6 +122,27 @@ describe('ModelViewport', () => {
 
     expect(port.resizeViewport).toHaveBeenCalledOnce()
     expect(port.resizeViewport).toHaveBeenCalledWith(913.5, 517.25)
+  })
+
+  it('enables transform interaction only while the owned viewport is active and usable', async () => {
+    const port = viewportPort()
+    const wrapper = mount(ModelViewport, {
+      props: {
+        port,
+        hasModels: true,
+      },
+    })
+
+    expect(port.setTransformInteractionEnabled).toHaveBeenCalledWith(true)
+
+    await wrapper.setProps({ disabled: true })
+    expect(port.setTransformInteractionEnabled).toHaveBeenLastCalledWith(false)
+
+    await wrapper.setProps({ disabled: false })
+    expect(port.setTransformInteractionEnabled).toHaveBeenLastCalledWith(true)
+
+    wrapper.unmount()
+    expect(port.setTransformInteractionEnabled).toHaveBeenLastCalledWith(false)
   })
 
   it('forwards pointer client coordinates through the session-compatible port', async () => {

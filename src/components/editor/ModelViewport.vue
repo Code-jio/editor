@@ -3,6 +3,7 @@ export interface ModelViewportPort {
   mountViewport(element: HTMLElement): void
   unmountViewport(): void
   resizeViewport(width: number, height: number): void
+  setTransformInteractionEnabled(enabled: boolean): void
   requestViewportSelection(
     clientX: number,
     clientY: number,
@@ -104,6 +105,25 @@ function reportInteractionError(error: unknown): void {
   }
 }
 
+function syncTransformInteraction(): void {
+  const port = ownedViewportPort
+  if (port === undefined) {
+    return
+  }
+  try {
+    port.setTransformInteractionEnabled(
+      !props.disabled && visibleError.value === null,
+    )
+  } catch (error: unknown) {
+    reportInteractionError(error)
+  }
+}
+
+watch(
+  [() => props.disabled, visibleError],
+  syncTransformInteraction,
+)
+
 function releaseViewportOwnership(): void {
   const observer = resizeObserver
   const port = ownedViewportPort
@@ -117,6 +137,12 @@ function releaseViewportOwnership(): void {
 
   try {
     observer?.disconnect()
+  } catch (error: unknown) {
+    reportInteractionError(error)
+  }
+
+  try {
+    port.setTransformInteractionEnabled(false)
   } catch (error: unknown) {
     reportInteractionError(error)
   }
@@ -180,6 +206,7 @@ onMounted(() => {
   try {
     port.mountViewport(host)
     hideCanvasFromAssistiveTechnology(host)
+    syncTransformInteraction()
 
     const observer = new ResizeObserver(handleResize)
     resizeObserver = observer
