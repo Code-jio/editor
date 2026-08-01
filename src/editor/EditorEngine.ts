@@ -1,5 +1,6 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
+import { TransformControls } from 'three/addons/controls/TransformControls.js'
 
 import { runCleanupActions } from '@/editor/cleanup'
 import {
@@ -13,6 +14,15 @@ import {
   SelectionController,
   type RaycasterPort,
 } from '@/editor/SelectionController'
+import {
+  captureObjectTransform,
+  TransformController,
+  type ObjectTransformSnapshot,
+  type TransformControlsEvent,
+  type TransformControlsEventType,
+  type TransformControlsPort,
+  type TransformSelectionState,
+} from '@/editor/TransformController'
 import type {
   EditorWarning,
   ImportedModel,
@@ -20,6 +30,7 @@ import type {
   ModelRecord,
   ModelView,
   ObjectUuid,
+  TransformMode,
   UserDataUpdateResult,
 } from '@/types/editor'
 import type { JsonObject } from '@/types/json'
@@ -29,6 +40,8 @@ export type { RaycasterPort } from '@/editor/SelectionController'
 
 export const MODEL_ROOT_LAYER_NAME = 'editor-model-root-layer'
 export const EDITOR_HELPER_LAYER_NAME = 'editor-helper-layer'
+export const EDITOR_GRID_HELPER_NAME = 'editor-grid-helper'
+export const EDITOR_AXES_HELPER_NAME = 'editor-axes-helper'
 
 const MODEL_LAYER = 0
 const HELPER_LAYER = 1
@@ -39,6 +52,9 @@ const HEMISPHERE_INTENSITY = 1.6
 const KEY_LIGHT_COLOR = 0xffffff
 const KEY_LIGHT_INTENSITY = 2.4
 const TONE_MAPPING_EXPOSURE = 1.1
+const GRID_SIZE = 20
+const GRID_DIVISIONS = 20
+const AXES_SIZE = 2
 
 export interface RendererPort {
   readonly domElement: HTMLCanvasElement
@@ -53,6 +69,7 @@ export interface RendererPort {
 
 export interface ControlsPort {
   readonly target: THREE.Vector3
+  enabled: boolean
   addEventListener(type: 'change', listener: () => void): void
   removeEventListener(type: 'change', listener: () => void): void
   update(): void
@@ -65,6 +82,10 @@ export interface EditorEngineOptions {
     camera: THREE.Camera,
     domElement: HTMLElement,
   ) => ControlsPort
+  transformControlsFactory?: (
+    camera: THREE.Camera,
+    domElement: HTMLElement,
+  ) => TransformControlsPort
   raycasterFactory?: () => RaycasterPort
   devicePixelRatio?: () => number
   scheduleRender?: (callback: FrameRequestCallback) => number
@@ -89,6 +110,12 @@ function createDefaultControls(
   const controls = new OrbitControls(camera, domElement)
   return {
     target: controls.target,
+    get enabled() {
+      return controls.enabled
+    },
+    set enabled(value: boolean) {
+      controls.enabled = value
+    },
     addEventListener: (_type, listener) => {
       controls.addEventListener('change', listener)
     },
@@ -102,6 +129,63 @@ function createDefaultControls(
       controls.dispose()
     },
   }
+}
+
+interface NativeTransformControlsEventAdapter {
+  addEventListener(
+    type: TransformControlsEventType,
+    listener: (event: TransformControlsEvent) => void,
+  ): void
+  removeEventListener(
+    type: TransformControlsEventType,
+    listener: (event: TransformControlsEvent) => void,
+  ): void
+  readonly object?: THREE.Object3D
+}
+
+function createDefaultTransformControls(
+  camera: THREE.Camera,
+  domElement: HTMLElement,
+): TransformControlsPort {
+  const controls = new TransformControls(camera, domElement)
+  const eventAdapter =
+    controls as unknown as NativeTransformControlsEventAdapter
+  const port: TransformControlsPort = {
+    get enabled() {
+      return controls.enabled
+    },
+    set enabled(value: boolean) {
+      controls.enabled = value
+    },
+    get dragging() {
+      return controls.dragging
+    },
+    get object() {
+      return eventAdapter.object
+    },
+    addEventListener: (type, listener) => {
+      eventAdapter.addEventListener(type, listener)
+    },
+    removeEventListener: (type, listener) => {
+      eventAdapter.removeEventListener(type, listener)
+    },
+    attach: (object) => {
+      controls.attach(object)
+      return port
+    },
+    detach: () => {
+      controls.detach()
+      return port
+    },
+    setMode: (mode) => {
+      controls.setMode(mode)
+    },
+    getHelper: () => controls.getHelper(),
+    dispose: () => {
+      controls.dispose()
+    },
+  }
+  return port
 }
 
 function defaultDevicePixelRatio(): number {
@@ -181,19 +265,42 @@ function toModelView(record: ModelRecord): ModelView {
   }
 }
 
+function disposeLineHelper(
+  helper: THREE.GridHelper | THREE.AxesHelper,
+): void {
+  helper.removeFromParent()
+  helper.geometry.dispose()
+  const materials = Array.isArray(helper.material)
+    ? helper.material
+    : [helper.material]
+  for (const material of materials) {
+    material.dispose()
+  }
+}
+
 export class EditorEngine {
   private readonly scene = new THREE.Scene()
   private readonly camera = new THREE.PerspectiveCamera(50, 1, 0.01, 10_000)
   private readonly modelLayer = new THREE.Group()
   private readonly helperLayer = new THREE.Group()
+  private readonly gridHelper = new THREE.GridHelper(
+    GRID_SIZE,
+    GRID_DIVISIONS,
+  )
+  private readonly axesHelper = new THREE.AxesHelper(AXES_SIZE)
   private readonly models = new Map<ModelId, ModelRecord>()
   private readonly objects = new Map<ObjectUuid, THREE.Object3D>()
   private readonly objectModels = new Map<ObjectUuid, ModelId>()
+  private readonly originalTransforms = new Map<
+    ObjectUuid,
+    ObjectTransformSnapshot
+  >()
   private readonly events: EngineEventDispatcher
   private readonly resources = new ResourceRegistry()
   private readonly objectOwners = new WeakMap<THREE.Object3D, ModelId>()
   private readonly reportDiagnostic: EngineDiagnosticReporter
   private readonly selection: SelectionController
+  private readonly transform: TransformController
   private readonly rendererFactory: () => RendererPort
   private readonly controlsFactory: (
     camera: THREE.Camera,
@@ -240,6 +347,9 @@ export class EditorEngine {
     this.modelLayer.layers.set(MODEL_LAYER)
     this.helperLayer.name = EDITOR_HELPER_LAYER_NAME
     this.helperLayer.layers.set(HELPER_LAYER)
+    this.gridHelper.name = EDITOR_GRID_HELPER_NAME
+    this.axesHelper.name = EDITOR_AXES_HELPER_NAME
+    this.helperLayer.add(this.gridHelper, this.axesHelper)
     this.scene.background = new THREE.Color(VIEWPORT_BACKGROUND)
 
     const hemisphereLight = new THREE.HemisphereLight(
@@ -279,6 +389,22 @@ export class EditorEngine {
       requestRender: () => this.requestRender(),
       raycaster: options.raycasterFactory?.(),
     })
+
+    this.transform = new TransformController({
+      helperLayer: this.helperLayer,
+      resolveObject: (uuid) => this.objects.get(uuid),
+      isTransformable: (uuid, object) =>
+        this.isTransformableObject(uuid, object),
+      getOriginalTransform: (uuid) =>
+        this.originalTransforms.get(uuid),
+      onTransformCommitted: (uuid) => {
+        this.commitObjectTransform(uuid)
+      },
+      requestRender: () => this.requestRender(),
+      controlsFactory:
+        options.transformControlsFactory
+        ?? createDefaultTransformControls,
+    })
   }
 
   mount(container: HTMLElement): void {
@@ -309,6 +435,12 @@ export class EditorEngine {
       )
       this.controls.addEventListener('change', this.handleControlsChange)
     }
+
+    this.transform.mount(
+      this.camera,
+      this.renderer.domElement,
+      this.controls,
+    )
 
     this.container = container
     container.append(this.renderer.domElement)
@@ -373,6 +505,10 @@ export class EditorEngine {
         this.objects.set(entry.uuid, entry.object)
         this.objectModels.set(entry.uuid, modelId)
         this.objectOwners.set(entry.object, modelId)
+        this.originalTransforms.set(
+          entry.uuid,
+          captureObjectTransform(entry.object),
+        )
       }
 
       resourceLease = this.resources.acquire(resources)
@@ -422,6 +558,11 @@ export class EditorEngine {
       () => {
         if (clearSelection) {
           this.selection.setSelection(null)
+        }
+      },
+      () => {
+        if (clearSelection) {
+          this.transform.setSelection(null)
         }
       },
       () => record.root.removeFromParent(),
@@ -518,11 +659,35 @@ export class EditorEngine {
   }
 
   pick(clientX: number, clientY: number): ObjectUuid | null {
+    if (this.transform.consumeSelectionSuppression()) {
+      return this.selection.getSelection()
+    }
     return this.selection.pick(clientX, clientY)
   }
 
   setSelection(uuid: ObjectUuid | null): void {
     this.selection.setSelection(uuid)
+    this.transform.setSelection(uuid)
+  }
+
+  setTransformMode(mode: TransformMode): void {
+    this.transform.setMode(mode)
+  }
+
+  getTransformMode(): TransformMode {
+    return this.transform.getMode()
+  }
+
+  getTransformSelectionState(): TransformSelectionState {
+    return this.transform.getSelectionState()
+  }
+
+  setTransformInteractionEnabled(enabled: boolean): void {
+    this.transform.setEnabled(enabled)
+  }
+
+  resetSelectedTransform(): boolean {
+    return this.transform.resetSelection()
   }
 
   frameAll(): void {
@@ -589,6 +754,7 @@ export class EditorEngine {
           this.cancelRender(frameRequestId)
         }
       },
+      () => this.transform.dispose(),
       () => this.selection.dispose(),
       () => this.clearModels(),
       () => this.resources.dispose(),
@@ -613,6 +779,8 @@ export class EditorEngine {
       },
       () => renderer?.domElement.remove(),
       () => renderer?.dispose(),
+      () => disposeLineHelper(this.gridHelper),
+      () => disposeLineHelper(this.axesHelper),
       () => this.modelLayer.removeFromParent(),
       () => this.helperLayer.removeFromParent(),
       () => this.events.clear(),
@@ -714,6 +882,7 @@ export class EditorEngine {
       ) {
         this.objects.delete(entry.uuid)
         this.objectModels.delete(entry.uuid)
+        this.originalTransforms.delete(entry.uuid)
       }
       if (this.objectOwners.get(entry.object) === modelId) {
         this.objectOwners.delete(entry.object)
@@ -725,6 +894,7 @@ export class EditorEngine {
     for (const [uuid, ownerModelId] of this.objectModels) {
       if (ownerModelId === modelId) {
         this.objectModels.delete(uuid)
+        this.originalTransforms.delete(uuid)
         const object = this.objects.get(uuid)
         this.objects.delete(uuid)
         if (
@@ -735,6 +905,46 @@ export class EditorEngine {
         }
       }
     }
+  }
+
+  private isTransformableObject(
+    uuid: ObjectUuid,
+    object: THREE.Object3D,
+  ): boolean {
+    const modelId = this.objectModels.get(uuid)
+    const record =
+      modelId === undefined ? undefined : this.models.get(modelId)
+    if (
+      record === undefined
+      || object === record.root
+      || object instanceof THREE.Bone
+      || object instanceof THREE.Camera
+      || object instanceof THREE.Light
+    ) {
+      return false
+    }
+    return (
+      object instanceof THREE.Group
+      || object instanceof THREE.Mesh
+      || object instanceof THREE.SkinnedMesh
+    )
+  }
+
+  private commitObjectTransform(uuid: ObjectUuid): void {
+    const modelId = this.objectModels.get(uuid)
+    const record =
+      modelId === undefined ? undefined : this.models.get(modelId)
+    if (modelId === undefined || record === undefined) {
+      return
+    }
+    record.contentRevision += 1
+    this.events.emit({
+      type: 'object-transformed',
+      uuid,
+      modelId,
+      contentRevision: record.contentRevision,
+    })
+    this.requestRender()
   }
 
   private frameObjects(objects: readonly THREE.Object3D[]): void {

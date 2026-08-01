@@ -5,6 +5,13 @@ import { defineProject } from 'vitest/config'
 
 export default defineProject({
   plugins: [vue()],
+  optimizeDeps: {
+    include: [
+      'three',
+      'three/addons/controls/OrbitControls.js',
+      'three/addons/controls/TransformControls.js',
+    ],
+  },
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url)),

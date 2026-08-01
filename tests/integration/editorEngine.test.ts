@@ -13,12 +13,18 @@ import { createSafeDiagnosticReporter } from '@/editor/events'
 import { disposeCollectedModelResources } from '@/editor/ResourceRegistry'
 import { SelectionController } from '@/editor/SelectionController'
 import type {
+  TransformControlsEvent,
+  TransformControlsEventType,
+  TransformControlsPort,
+} from '@/editor/TransformController'
+import type {
   BatchId,
   CollectedModelResources,
   EngineEvent,
   ImportedModel,
   ModelId,
   ObjectUuid,
+  TransformMode,
 } from '@/types/editor'
 
 function emptyResources(): CollectedModelResources {
@@ -102,6 +108,7 @@ class TestRenderer implements RendererPort {
 
 class TestControls implements ControlsPort {
   readonly target = new THREE.Vector3()
+  enabled = true
   disposeCount = 0
   disposeError: Error | undefined
   updateCount = 0
@@ -134,6 +141,70 @@ class TestControls implements ControlsPort {
   dispatchChange(): void {
     for (const listener of this.changeListeners) {
       listener()
+    }
+  }
+}
+
+class TestTransformControls implements TransformControlsPort {
+  enabled = true
+  dragging = false
+  object: THREE.Object3D | undefined
+  readonly helper = new THREE.Group()
+  mode: TransformMode = 'translate'
+  disposeCount = 0
+  private readonly listeners = new Map<
+    TransformControlsEventType,
+    Set<(event: TransformControlsEvent) => void>
+  >()
+
+  addEventListener(
+    type: TransformControlsEventType,
+    listener: (event: TransformControlsEvent) => void,
+  ): void {
+    const listeners = this.listeners.get(type) ?? new Set()
+    listeners.add(listener)
+    this.listeners.set(type, listeners)
+  }
+
+  removeEventListener(
+    type: TransformControlsEventType,
+    listener: (event: TransformControlsEvent) => void,
+  ): void {
+    this.listeners.get(type)?.delete(listener)
+  }
+
+  attach(object: THREE.Object3D): this {
+    this.object = object
+    return this
+  }
+
+  detach(): this {
+    this.object = undefined
+    return this
+  }
+
+  setMode(mode: TransformMode): void {
+    this.mode = mode
+  }
+
+  getHelper(): THREE.Object3D {
+    return this.helper
+  }
+
+  dispose(): void {
+    this.disposeCount += 1
+    this.listeners.clear()
+  }
+
+  dispatch(
+    type: TransformControlsEventType,
+    event: TransformControlsEvent = {},
+  ): void {
+    if (type === 'dragging-changed') {
+      this.dragging = event.value === true
+    }
+    for (const listener of this.listeners.get(type) ?? []) {
+      listener(event)
     }
   }
 }
@@ -203,15 +274,18 @@ function mountedEngine(options?: {
   controls: TestControls
   scheduler: RenderScheduler
   container: HTMLDivElement
+  transformControls: TestTransformControls
 } {
   const renderer = new TestRenderer()
   const controls = new TestControls()
+  const transformControls = new TestTransformControls()
   const scheduler = new RenderScheduler()
   const container = document.createElement('div')
   document.body.append(container)
   const engine = new EditorEngine({
     rendererFactory: () => renderer,
     controlsFactory: () => controls,
+    transformControlsFactory: () => transformControls,
     raycasterFactory:
       options?.raycaster === undefined ? undefined : () => options.raycaster!,
     devicePixelRatio: () => options?.devicePixelRatio ?? 1,
@@ -222,7 +296,14 @@ function mountedEngine(options?: {
 
   engine.mount(container)
   scheduler.flush()
-  return { engine, renderer, controls, scheduler, container }
+  return {
+    engine,
+    renderer,
+    controls,
+    scheduler,
+    container,
+    transformControls,
+  }
 }
 
 describe('EditorEngine scene ownership and indexes', () => {
@@ -819,7 +900,7 @@ describe('EditorEngine scene ownership and indexes', () => {
     const helper = renderer.renderedScenes
       .at(-1)
       ?.getObjectByName(EDITOR_HELPER_LAYER_NAME)
-      ?.children.at(0) as
+      ?.getObjectByName('editor-selection-helper') as
       | THREE.LineSegments<THREE.BufferGeometry, THREE.Material>
       | undefined
     expect(helper).toBeDefined()
@@ -963,7 +1044,9 @@ describe('EditorEngine selection', () => {
     scheduler.flush()
     const scene = renderer.renderedScenes.at(-1)
     const helperLayer = scene?.getObjectByName(EDITOR_HELPER_LAYER_NAME)
-    expect(helperLayer?.children).toHaveLength(1)
+    expect(
+      helperLayer?.getObjectByName('editor-selection-helper'),
+    ).toBeInstanceOf(THREE.BoxHelper)
     expect(root.children).toEqual([mesh])
     expect(events).toEqual([
       { type: 'selection-rendered', uuid: mesh.uuid },
@@ -1026,14 +1109,198 @@ describe('EditorEngine selection', () => {
     const helperLayer = renderer.renderedScenes
       .at(-1)
       ?.getObjectByName(EDITOR_HELPER_LAYER_NAME)
-    expect(helperLayer?.children).toHaveLength(1)
+    expect(
+      helperLayer?.getObjectByName('editor-selection-helper'),
+    ).toBeInstanceOf(THREE.BoxHelper)
     expect(root.children).toEqual(originalChildren)
 
     engine.setSelection(null)
     scheduler.flush()
-    expect(helperLayer?.children).toHaveLength(0)
+    expect(
+      helperLayer?.getObjectByName('editor-selection-helper'),
+    ).toBeUndefined()
 
     engine.dispose()
+  })
+})
+
+describe('EditorEngine part transforms', () => {
+  it('owns grid, axes, and transform helpers outside model roots and attaches only eligible child parts', () => {
+    const { engine, renderer, transformControls } = mountedEngine()
+    const root = new THREE.Group()
+    const group = new THREE.Group()
+    const mesh = new THREE.Mesh()
+    const skinnedGeometry = new THREE.BoxGeometry()
+    const vertexCount = skinnedGeometry.getAttribute('position').count
+    const skinIndices = new Uint16Array(vertexCount * 4)
+    const skinWeights = new Float32Array(vertexCount * 4)
+    for (let index = 0; index < vertexCount; index += 1) {
+      skinWeights[index * 4] = 1
+    }
+    skinnedGeometry.setAttribute(
+      'skinIndex',
+      new THREE.Uint16BufferAttribute(skinIndices, 4),
+    )
+    skinnedGeometry.setAttribute(
+      'skinWeight',
+      new THREE.Float32BufferAttribute(skinWeights, 4),
+    )
+    const skinnedMesh = new THREE.SkinnedMesh(
+      skinnedGeometry,
+      new THREE.MeshBasicMaterial(),
+    )
+    const skinnedBone = new THREE.Bone()
+    skinnedMesh.add(skinnedBone)
+    skinnedMesh.bind(new THREE.Skeleton([skinnedBone]))
+    const bone = new THREE.Bone()
+    const camera = new THREE.PerspectiveCamera()
+    const light = new THREE.PointLight()
+    const line = new THREE.Line()
+    root.add(group, mesh, skinnedMesh, bone, camera, light, line)
+    const originalChildren = [...root.children]
+    engine.registerModel(importedModel(root, 'parts.glb'))
+
+    const scene = renderer.renderedScenes.at(-1)
+    const helperLayer = scene?.getObjectByName(EDITOR_HELPER_LAYER_NAME)
+    expect(
+      helperLayer?.getObjectByName('editor-grid-helper'),
+    ).toBeInstanceOf(THREE.GridHelper)
+    expect(
+      helperLayer?.getObjectByName('editor-axes-helper'),
+    ).toBeInstanceOf(THREE.AxesHelper)
+    expect(
+      helperLayer?.getObjectByName('editor-transform-controls'),
+    ).toBe(transformControls.helper)
+
+    for (const object of [root, bone, camera, light, line]) {
+      engine.setSelection(object.uuid as ObjectUuid)
+      expect(transformControls.object).toBeUndefined()
+      expect(engine.getTransformSelectionState()).toEqual({
+        transformable: false,
+        resettable: false,
+      })
+    }
+
+    for (const object of [group, mesh, skinnedMesh]) {
+      engine.setSelection(object.uuid as ObjectUuid)
+      expect(transformControls.object).toBe(object)
+      expect(engine.getTransformSelectionState()).toEqual({
+        transformable: true,
+        resettable: false,
+      })
+    }
+
+    expect(root.children).toEqual(originalChildren)
+    expect(root.getObjectByName('editor-grid-helper')).toBeUndefined()
+    expect(root.getObjectByName('editor-axes-helper')).toBeUndefined()
+    expect(root.getObjectByName('editor-transform-controls')).toBeUndefined()
+    engine.dispose()
+  })
+
+  it('previews a drag live, commits one model revision on mouse up, and suppresses the gizmo click', () => {
+    const root = new THREE.Group()
+    const selected = new THREE.Mesh()
+    const raycastTarget = new THREE.Mesh()
+    root.add(selected, raycastTarget)
+    const raycaster: RaycasterPort = {
+      setFromCamera: () => undefined,
+      intersectObjects: () => [{ object: raycastTarget }],
+    }
+    const {
+      engine,
+      controls,
+      scheduler,
+      transformControls,
+    } = mountedEngine({ raycaster })
+    const modelId = engine.registerModel(importedModel(root, 'drag.glb'))
+    engine.resize(100, 100)
+    engine.setSelection(selected.uuid as ObjectUuid)
+    const events: EngineEvent[] = []
+    engine.subscribe((event) => events.push(event))
+
+    engine.setTransformMode('rotate')
+    expect(engine.getTransformMode()).toBe('rotate')
+    expect(transformControls.mode).toBe('rotate')
+
+    transformControls.dispatch('mouseDown')
+    transformControls.dispatch('dragging-changed', { value: true })
+    expect(controls.enabled).toBe(false)
+    selected.position.set(3, 2, 1)
+    transformControls.dispatch('objectChange')
+    scheduler.flush()
+    expect(selected.position.toArray()).toEqual([3, 2, 1])
+    expect(engine.getModel(modelId)?.contentRevision).toBe(0)
+
+    transformControls.dispatch('mouseUp')
+    transformControls.dispatch('dragging-changed', { value: false })
+    expect(controls.enabled).toBe(true)
+    expect(engine.getModel(modelId)?.contentRevision).toBe(1)
+    expect(
+      events.filter((event) => event.type === 'object-transformed'),
+    ).toEqual([
+      {
+        type: 'object-transformed',
+        uuid: selected.uuid,
+        modelId,
+        contentRevision: 1,
+      },
+    ])
+    expect(engine.getTransformSelectionState()).toEqual({
+      transformable: true,
+      resettable: true,
+    })
+
+    expect(engine.pick(50, 50)).toBe(selected.uuid)
+    expect(engine.pick(50, 50)).toBe(raycastTarget.uuid)
+    engine.dispose()
+  })
+
+  it('restores the imported local transform once and detaches across disable, removal, and disposal', () => {
+    const { engine, controls, transformControls } = mountedEngine()
+    const root = new THREE.Group()
+    const part = new THREE.Group()
+    part.position.set(1, 2, 3)
+    part.rotation.set(0.1, 0.2, 0.3)
+    part.scale.set(2, 3, 4)
+    root.add(part)
+    const originalPosition = part.position.clone()
+    const originalQuaternion = part.quaternion.clone()
+    const originalScale = part.scale.clone()
+    const modelId = engine.registerModel(importedModel(root, 'reset.glb'))
+    engine.setSelection(part.uuid as ObjectUuid)
+
+    engine.setTransformInteractionEnabled(false)
+    expect(transformControls.enabled).toBe(false)
+    expect(transformControls.object).toBeUndefined()
+    expect(engine.resetSelectedTransform()).toBe(false)
+    engine.setTransformInteractionEnabled(true)
+    expect(transformControls.object).toBe(part)
+
+    transformControls.dispatch('mouseDown')
+    part.position.set(9, 8, 7)
+    part.quaternion.identity()
+    part.scale.setScalar(0.5)
+    transformControls.dispatch('mouseUp')
+    expect(engine.getModel(modelId)?.contentRevision).toBe(1)
+
+    expect(engine.resetSelectedTransform()).toBe(true)
+    expect(part.position.equals(originalPosition)).toBe(true)
+    expect(part.quaternion.equals(originalQuaternion)).toBe(true)
+    expect(part.scale.equals(originalScale)).toBe(true)
+    expect(engine.getModel(modelId)?.contentRevision).toBe(2)
+    expect(engine.resetSelectedTransform()).toBe(false)
+    expect(engine.getModel(modelId)?.contentRevision).toBe(2)
+
+    engine.removeModel(modelId)
+    expect(transformControls.object).toBeUndefined()
+    expect(engine.getTransformSelectionState()).toEqual({
+      transformable: false,
+      resettable: false,
+    })
+    engine.dispose()
+    expect(transformControls.disposeCount).toBe(1)
+    expect(transformControls.helper.parent).toBeNull()
+    expect(controls.enabled).toBe(true)
   })
 })
 
@@ -1141,7 +1408,7 @@ describe('EditorEngine viewport lifecycle', () => {
     const helper = renderer.renderedScenes
       .at(-1)
       ?.getObjectByName(EDITOR_HELPER_LAYER_NAME)
-      ?.children.at(0) as
+      ?.getObjectByName('editor-selection-helper') as
       | THREE.LineSegments<THREE.BufferGeometry, THREE.Material>
       | undefined
     expect(helper).toBeDefined()

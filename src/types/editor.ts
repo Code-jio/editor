@@ -164,6 +164,12 @@ export type EngineEvent =
   | { type: 'model-added'; modelId: ModelId }
   | { type: 'model-removed'; modelId: ModelId }
   | { type: 'selection-rendered'; uuid: ObjectUuid | null }
+  | {
+      type: 'object-transformed'
+      uuid: ObjectUuid
+      modelId: ModelId
+      contentRevision: number
+    }
   | { type: 'webgl-context-lost' }
   | { type: 'webgl-context-restored' }
 
