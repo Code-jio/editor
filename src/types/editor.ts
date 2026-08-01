@@ -11,6 +11,8 @@ export type ResourceBundleId = Brand<string, 'ResourceBundleId'>
 export type ResourceFileId = Brand<string, 'ResourceFileId'>
 export type ObjectUuid = Brand<string, 'ObjectUuid'>
 
+export type TransformMode = 'translate' | 'rotate' | 'scale'
+
 export interface OperationToken {
   workspaceGeneration: number
   operationId: string
