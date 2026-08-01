@@ -794,3 +794,60 @@ test('12-14: active clear prevents stale resurrection, dependency failures stay 
     await expect(page.locator('.editor-shell__workbench')).toHaveCount(0)
   })
 })
+
+test('15: transforms and resets one selected mesh through the real viewport gizmo', async ({
+  page,
+}, testInfo) => {
+  const runtime = observeRuntime(page)
+  await dropFlatFixture(page, 'triangle.glb')
+  await expectModelCount(page, 1)
+  await waitForQueueIdle(page)
+
+  const triangleNode = page.locator('.scene-tree-node').filter({
+    has: page.locator('.scene-tree-node__label', {
+      hasText: /^Triangle$/,
+    }),
+  }).last()
+  await triangleNode.click()
+  await expect(page.locator('.selection-summary strong')).toHaveText(
+    'Triangle',
+  )
+
+  const translate = page.locator(
+    'button[name="transform-translate"]',
+  )
+  const rotate = page.locator('button[name="transform-rotate"]')
+  const scale = page.locator('button[name="transform-scale"]')
+  const reset = page.locator(
+    'button[name="reset-selected-transform"]',
+  )
+  await expect(translate).toBeEnabled()
+  await expect(translate).toHaveAttribute('aria-pressed', 'true')
+  await expect(rotate).toBeEnabled()
+  await expect(scale).toBeEnabled()
+  await expect(reset).toBeDisabled()
+
+  await page.screenshot({
+    path: testInfo.outputPath('selected-mesh-transform-controls.png'),
+    fullPage: true,
+  })
+
+  const box = await viewport(page).boundingBox()
+  expect(box).not.toBeNull()
+  const gizmoX = box!.x + box!.width / 2 + 22
+  const gizmoY = box!.y + box!.height / 2 - 22
+  await page.mouse.move(gizmoX, gizmoY)
+  await page.mouse.down()
+  await page.mouse.move(gizmoX + 90, gizmoY, { steps: 10 })
+  await page.mouse.up()
+
+  await expect(reset).toBeEnabled()
+  await reset.click()
+  await expect(reset).toBeDisabled()
+
+  await rotate.click()
+  await expect(rotate).toHaveAttribute('aria-pressed', 'true')
+  await expect(translate).toHaveAttribute('aria-pressed', 'false')
+  expect(runtime.pageErrors).toEqual([])
+  expect(runtime.externalRequests).toEqual([])
+})
