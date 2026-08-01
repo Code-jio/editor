@@ -3,6 +3,7 @@ import type { GLTFExporterOptions } from 'three/addons/exporters/GLTFExporter.js
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { describe, expect, it, vi } from 'vitest'
 
+import { EditorEngine } from '@/editor/EditorEngine'
 import {
   cloneModelRootForExport,
   ExportGenerationError,
@@ -12,6 +13,7 @@ import {
 import type {
   BatchId,
   ExportModelSource,
+  ImportedModel,
   ModelId,
   ModelSource,
   ModelView,
@@ -207,6 +209,81 @@ describe('GLB userData export round-trip', () => {
       assetId: 'machine-7',
       nested: { enabled: true, limits: [1, 2, 3] },
     })
+  })
+
+  it('round-trips edited child transforms while excluding every editor helper from the GLB', async () => {
+    const engine = new EditorEngine()
+    const root = new THREE.Group()
+    root.name = 'TransformRoot'
+    const geometry = new THREE.BoxGeometry()
+    const material = new THREE.MeshStandardMaterial()
+    const part = new THREE.Mesh(geometry, material)
+    part.name = 'SeparatedPart'
+    root.add(part)
+    const imported: ImportedModel = {
+      root,
+      animations: [],
+      source: {
+        batchId: 'batch-transform' as BatchId,
+        fileName: 'transform.glb',
+        virtualPath: 'transform.glb',
+        format: 'glb',
+        byteLength: 128,
+      },
+      statistics: {
+        nodeCount: 2,
+        meshCount: 1,
+        triangleCount: 12,
+        materialCount: 1,
+        textureCount: 0,
+        animationCount: 0,
+      },
+      warnings: [],
+      resources: {
+        geometries: new Set([geometry]),
+        materials: new Set([material]),
+        textures: new Set(),
+        skeletons: new Set(),
+      },
+    }
+    const id = engine.registerModel(imported)
+    part.position.set(4.5, -2.25, 1.75)
+    part.rotation.set(0.2, -0.4, 0.7)
+    part.scale.set(1.5, 0.75, 2.25)
+    part.userData = { separated: true }
+    const expectedQuaternion = part.quaternion.clone()
+    const service = new GlbExportService(engine)
+
+    const artifact = await service.export({
+      scope: { kind: 'model', modelId: id },
+      token,
+    })
+    const reloaded = await reloadGlb(artifact.data)
+    const reloadedPart = reloaded.getObjectByName('SeparatedPart')
+
+    expect(
+      reloadedPart?.position.distanceTo(
+        new THREE.Vector3(4.5, -2.25, 1.75),
+      ),
+    ).toBeLessThan(1e-6)
+    expect(reloadedPart?.quaternion.angleTo(expectedQuaternion)).toBeLessThan(
+      1e-6,
+    )
+    expect(
+      reloadedPart?.scale.distanceTo(
+        new THREE.Vector3(1.5, 0.75, 2.25),
+      ),
+    ).toBeLessThan(1e-6)
+    expect(reloadedPart?.userData).toMatchObject({ separated: true })
+    for (const helperName of [
+      'editor-grid-helper',
+      'editor-axes-helper',
+      'editor-transform-controls',
+    ]) {
+      expect(reloaded.getObjectByName(helperName)).toBeUndefined()
+    }
+
+    engine.dispose()
   })
 
   it('exports all model roots once in source order with independent metadata and revisions', async () => {
