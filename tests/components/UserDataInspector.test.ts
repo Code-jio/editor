@@ -117,6 +117,64 @@ function latestDraft(wrapper: VueWrapper): JsonObject {
 }
 
 describe('UserDataInspector', () => {
+  it('shows source units, import scale and live whole-model dimensions only inside details', async () => {
+    const modelDetails = {
+      sourceName: 'housing.stl',
+      units: {
+        sourceUnit: 'mm',
+        metersPerUnit: 0.001,
+        origin: 'user',
+        workspaceUnit: 'm',
+      },
+      dimensions: [2, 1, 0.5],
+    } as const
+    const wrapper = mountInspector({ modelDetails })
+
+    expect(wrapper.find('[data-testid="model-source-unit"]').exists()).toBe(false)
+    await wrapper.get('button[aria-label="对象详情"]').trigger('click')
+    expect(wrapper.get('.object-details').text()).toContain('housing.stl')
+    expect(wrapper.get('[data-testid="model-source-unit"]').text()).toBe('毫米 (mm) · 手动指定')
+    expect(wrapper.get('[data-testid="model-import-scale"]').text()).toBe('× 0.001 → 米')
+    expect(wrapper.get('[data-testid="model-dimensions"]').text()).toBe('2 × 1 × 0.5 m')
+    await wrapper.setProps({
+      modelDetails: { ...modelDetails, dimensions: [4, 2, 1] },
+    })
+    expect(wrapper.get('[data-testid="model-dimensions"]').text()).toBe('4 × 2 × 1 m')
+    expect(wrapper.emitted('update:draft')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('does not present absent geometry or unknown source units as measured zero dimensions', async () => {
+    const wrapper = mountInspector({
+      modelDetails: { sourceName: 'empty.obj', dimensions: null },
+    })
+    await wrapper.get('button[aria-label="对象详情"]').trigger('click')
+    expect(wrapper.get('[data-testid="model-source-unit"]').text()).toBe('未记录')
+    expect(wrapper.find('[data-testid="model-import-scale"]').exists()).toBe(false)
+    expect(wrapper.get('[data-testid="model-dimensions"]').text()).toBe('暂无可测量几何体')
+    wrapper.unmount()
+  })
+
+  it('explains decoder-normalized CAD units without asserting the original file unit', async () => {
+    const wrapper = mountInspector({
+      modelDetails: {
+        sourceName: 'housing.step',
+        dimensions: [2, 1, 0.5],
+        units: {
+          sourceUnit: 'file',
+          metersPerUnit: 1,
+          origin: 'file',
+          workspaceUnit: 'm',
+          note: '几何已由解码器按文件单位换算为米',
+        },
+      },
+    })
+    await wrapper.get('button[aria-label="对象详情"]').trigger('click')
+    expect(wrapper.get('[data-testid="model-source-unit"]').text()).toContain('文件声明（已换算）')
+    expect(wrapper.get('.object-details').text()).toContain('几何已由解码器按文件单位换算为米')
+    wrapper.unmount()
+  })
+
   it('reveals object details on demand and closes them on Escape or a new selection', async () => {
     const wrapper = mountInspector({
       selection: { ...selection, objectType: 'Points' },

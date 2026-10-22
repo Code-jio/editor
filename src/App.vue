@@ -46,6 +46,7 @@ const dialogController = createEditorDialogController()
 const session = createEditorSession({
   pinia,
   confirmation: dialogController.gateway,
+  importOptions: { resolveImportUnit: dialogController.resolveImportUnit },
 })
 const store = session.store
 
@@ -91,6 +92,22 @@ const busy = computed(
 )
 
 const inspectorDisabled = computed(() => busy.value)
+const selectedInspectorObject = computed(() => {
+  const object = store.selectedObjectSummary
+  const model = store.models.find((entry) => entry.modelId === store.selectedModelId)
+  return object !== null && object.name.trim().length === 0 && model?.rootUuid === object.uuid
+    ? { ...object, name: model.displayName }
+    : object
+})
+const selectedModelDetails = computed(() => {
+  const model = store.models.find((entry) => entry.modelId === store.selectedModelId)
+  return model === undefined ? null : {
+    sourceName: model.sourceName,
+    units: model.units,
+    dimensions: model.dimensions ?? null,
+  }
+})
+
 const busyLabel = computed(() => {
   if (store.workspacePhase === 'exporting') {
     return '正在生成 GLB'
@@ -209,6 +226,7 @@ watch(
   () => {
     treeSearchQuery.value = ''
     expandedTreeKeys.value = undefined
+    dialogController.resetImportUnits()
   },
 )
 
@@ -310,7 +328,8 @@ onBeforeUnmount(() => {
 
     <template #inspector>
       <UserDataInspector
-        :selection="store.selectedObjectSummary"
+        :model-details="selectedModelDetails"
+        :selection="selectedInspectorObject"
         :is-virtual-root="false"
         :draft="store.userDataDraft"
         :baseline="store.userDataBaseline"

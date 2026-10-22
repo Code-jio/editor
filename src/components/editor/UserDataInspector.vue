@@ -10,6 +10,7 @@ import type {
 } from '@/types/editor'
 import type { UserDataValidationIssue } from '@/types/errors'
 import type { JsonObject } from '@/types/json'
+import type { ModelUnitInfo } from '@/types/modelUnits'
 import { userDataCodec } from '@/utils/userDataCodec'
 
 type EditorMode = 'form' | 'json'
@@ -26,6 +27,11 @@ const props = defineProps<{
   validationIssues: readonly UserDataValidationIssue[]
   applying: boolean
   disabled?: boolean
+  modelDetails?: {
+    units?: ModelUnitInfo
+    dimensions: readonly [number, number, number] | null
+    sourceName: string
+  } | null
 }>()
 
 const emit = defineEmits<{
@@ -52,6 +58,40 @@ const objectDetailsOpen = ref(false)
 const inspectorTitleId = `${useId()}-user-data-title`
 const objectDetailsId = `${useId()}-object-details`
 
+const modelSourceUnit = computed(() => {
+  const units = props.modelDetails?.units
+  if (units === undefined) {
+    return '未记录'
+  }
+  const labels: Record<string, string> = {
+    mm: '毫米 (mm)',
+    cm: '厘米 (cm)',
+    m: '米 (m)',
+    in: '英寸 (in)',
+    ft: '英尺 (ft)',
+    um: '微米 (µm)',
+    km: '千米 (km)',
+    file: '文件声明（已换算）',
+    custom: '文件自定义单位',
+  }
+  const origin = units.origin === 'file'
+    ? '文件声明'
+    : units.origin === 'user' ? '手动指定' : '默认值'
+  if (units.sourceUnit === 'file') {
+    return labels.file
+  }
+  return `${labels[units.sourceUnit] ?? units.sourceUnit} · ${origin}`
+})
+
+const modelDimensions = computed(() => {
+  const dimensions = props.modelDetails?.dimensions
+  if (dimensions === undefined || dimensions === null) {
+    return '暂无可测量几何体'
+  }
+  return `${dimensions.map((value) => value.toLocaleString('zh-CN', {
+    maximumSignificantDigits: 6,
+  })).join(' × ')} m`
+})
 let latestLocalDraft: JsonObject | null = null
 let activeDraftRevision = props.draftRevision
 let focusRequestSequence = 0
@@ -405,7 +445,28 @@ watch(
             <dl>
               <dt>对象路径</dt>
               <dd>{{ selection.hierarchyPath }}</dd>
+              <template v-if="modelDetails != null">
+                <dt>所属模型</dt>
+                <dd>{{ modelDetails.sourceName }}</dd>
+                <dt>源单位</dt>
+                <dd data-testid="model-source-unit">
+                  {{ modelSourceUnit }}
+                </dd>
+                <template v-if="modelDetails.units !== undefined">
+                  <dt>导入缩放</dt>
+                  <dd data-testid="model-import-scale">
+                    × {{ modelDetails.units.metersPerUnit }} → 米
+                  </dd>
+                </template>
+                <dt>实际尺寸 · X × Y × Z</dt>
+                <dd data-testid="model-dimensions">
+                  {{ modelDimensions }}
+                </dd>
+              </template>
             </dl>
+            <p v-if="modelDetails?.units?.note">
+              {{ modelDetails.units.note }}
+            </p>
             <p v-if="selection.objectType === 'Points'">
               此处编辑整份点云的业务属性。强度、分类等逐点数据单独保存，并随 GLB 导出。
             </p>

@@ -52,7 +52,14 @@ function getBaseLabel(object: ModelView['root']): string {
 }
 
 function getRootIdentity(model: Readonly<ModelView>): string {
-  return normalizeSearchText(getBaseLabel(model.root))
+  return normalizeSearchText(getModelRootLabel(model))
+}
+
+function getModelRootLabel(model: Readonly<ModelView>): string {
+  // A unit-conversion parent intentionally has no animation binding name.
+  return model.source.units !== undefined && model.root.name.trim().length === 0
+    ? model.source.fileName
+    : getBaseLabel(model.root)
 }
 
 function getRootLabels(
@@ -68,7 +75,7 @@ function getRootLabels(
   const labels = new Map<ModelView['root'], string>()
 
   for (const model of models) {
-    const baseLabel = getBaseLabel(model.root)
+    const baseLabel = getModelRootLabel(model)
     const hasDuplicate = (duplicateCounts.get(getRootIdentity(model)) ?? 0) > 1
     labels.set(
       model.root,

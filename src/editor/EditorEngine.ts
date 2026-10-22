@@ -240,6 +240,7 @@ function copyModelSource(
     virtualPath: source.virtualPath,
     format: source.format,
     byteLength: source.byteLength,
+    ...(source.units === undefined ? {} : { units: { ...source.units } }),
   }
 }
 

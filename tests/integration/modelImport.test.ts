@@ -194,11 +194,12 @@ function context(phases: LoadPhase[]): ImportContext {
 function validExpectations(
   imported: Awaited<ReturnType<ModelImportService['import']>>,
   expectedRootName = '',
+  expectedNodeCount = 2,
 ): void {
   expect(imported.root.name).toBe(expectedRootName)
   expect(imported.root.getObjectByName('Triangle')).toBeDefined()
   expect(imported.statistics).toEqual({
-    nodeCount: 2,
+    nodeCount: expectedNodeCount,
     meshCount: 1,
     triangleCount: 1,
     pointCount: 0,
@@ -421,7 +422,12 @@ describe('ModelImportService production adapters', () => {
           context(harness.phases),
         )
 
-        validExpectations(imported)
+        validExpectations(imported, '', mainPath.endsWith('.fbx') ? 3 : 2)
+        if (mainPath.endsWith('.fbx')) {
+          expect(imported.source.units).toMatchObject({ sourceUnit: 'cm', metersPerUnit: 0.01 })
+          expect(new THREE.Box3().setFromObject(imported.root).getSize(new THREE.Vector3()).toArray())
+            .toEqual([0.01, 0.01, 0])
+        }
         expect(harness.createdUrls).toHaveLength(createdUrlCount)
         expect(harness.revokedUrls).toEqual([])
         expect(

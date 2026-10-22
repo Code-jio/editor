@@ -263,6 +263,10 @@ function getOperationAvailability(
 function copyModelSummary(model: ModelSummaryDto): ModelSummaryDto {
   return {
     ...model,
+    ...(model.units === undefined ? {} : { units: { ...model.units } }),
+    ...(model.dimensions === undefined ? {} : {
+      dimensions: model.dimensions === null ? null : [...model.dimensions] as [number, number, number],
+    }),
     statistics: { ...model.statistics },
   }
 }

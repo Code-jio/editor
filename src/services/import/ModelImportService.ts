@@ -16,7 +16,9 @@ import { ObjImportAdapter } from '@/services/import/adapters/ObjImportAdapter'
 import { PointCloudImportAdapter } from '@/services/import/adapters/PointCloudImportAdapter'
 import { LasImportAdapter } from '@/services/import/adapters/LasImportAdapter'
 import { applyMetadataSidecar } from '@/services/import/metadataSidecar'
+import { normalizeModelUnits } from '@/services/import/modelUnits'
 import { OperationCancelled } from '@/services/import/ModelLoadQueue'
+import type { ResolveImportUnit } from '@/types/modelUnits'
 import {
   toModelImportError,
   unsupportedFormatError,
@@ -46,6 +48,7 @@ export interface ImportContext {
 }
 
 export interface ModelImportServiceOptions {
+  readonly resolveImportUnit?: ResolveImportUnit
   readonly configureKtx2Loader?: (loader: KTX2Loader) => void
   readonly adapters?: readonly ModelImportAdapter[]
   readonly loadingManagerFactory?: () => THREE.LoadingManager
@@ -299,11 +302,13 @@ function modelSource(item: LoadQueueItem): ModelSource {
 }
 
 export class ModelImportService {
+  readonly #resolveImportUnit: ResolveImportUnit | undefined
   readonly #adapters: readonly ModelImportAdapter[]
   readonly #loadingManagerFactory: () => THREE.LoadingManager
   readonly #loadingActivity: ResolvedLoadingActivityOptions
 
   constructor(options: ModelImportServiceOptions = {}) {
+    this.#resolveImportUnit = options.resolveImportUnit
     this.#adapters = options.adapters ?? [
       new GltfImportAdapter({ configureKtx2Loader: options.configureKtx2Loader }),
       new FbxImportAdapter(),
@@ -435,7 +440,23 @@ export class ModelImportService {
         throw new TypeError('The import adapter returned no result.')
       }
 
-      await applyMetadataSidecar(parsed.root, attempt, context.signal)
+      const sourceRoot = parsed.root
+      const resolveUnit = this.#resolveImportUnit
+      const normalized = await normalizeModelUnits(
+        parsed.root, item.format, item.mainFile.displayName,
+        resolveUnit === undefined ? undefined : async (request, signal) => {
+          context.reportPhase('waiting')
+          const unit = await resolveUnit(request, signal)
+          context.reportPhase('parsing')
+          return unit
+        }, context.signal, item.batchId,
+      )
+      parsed.root = normalized.root
+      if (normalized.animations !== undefined) parsed.animations = normalized.animations
+      context.signal?.throwIfAborted()
+      // Business metadata must not masquerade as a decoder's declared units.
+      // Apply it to the original object, preserving its semantic ownership.
+      await applyMetadataSidecar(sourceRoot, attempt, context.signal)
 
       resources = createCollectedModelResources()
       const analysis = analyzeModel(
@@ -446,7 +467,7 @@ export class ModelImportService {
       return {
         root: parsed.root,
         animations: [...parsed.animations],
-        source: modelSource(item),
+        source: { ...modelSource(item), units: normalized.units },
         statistics: analysis.statistics,
         warnings: [
           ...parsed.warnings,

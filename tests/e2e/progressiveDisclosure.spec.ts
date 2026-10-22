@@ -2,6 +2,12 @@ import path from 'node:path'
 
 import { expect, test } from '@playwright/test'
 
+import { acceptFixtureUnitsAsMeters } from './helpers/importUnits'
+
+test.beforeEach(async ({ page }) => {
+  await acceptFixtureUnitsAsMeters(page)
+})
+
 test('keeps editing space clear while details, queue history and errors remain accessible', async ({ page }) => {
   const errors: string[] = []
   page.on('pageerror', (error) => errors.push(error.message))

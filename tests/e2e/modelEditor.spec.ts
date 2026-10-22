@@ -10,6 +10,8 @@ import {
   type Page,
 } from '@playwright/test'
 
+import { acceptFixtureUnitsAsMeters } from './helpers/importUnits'
+
 const testDirectory = path.dirname(fileURLToPath(import.meta.url))
 const fixtureRoot = path.resolve(
   testDirectory,
@@ -310,6 +312,7 @@ function observeRuntime(page: Page): {
 }
 
 test.beforeEach(async ({ page }) => {
+  await acceptFixtureUnitsAsMeters(page)
   await page.goto('/')
   await expect(page.getByRole('heading', {
     name: 'Model Metadata Workbench',

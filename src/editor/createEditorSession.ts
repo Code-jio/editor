@@ -65,6 +65,7 @@ import {
   createCollectedModelResources,
 } from '@/utils/modelStatistics'
 import { userDataCodec } from '@/utils/userDataCodec'
+import { getModelDimensions } from '@/services/import/modelUnits'
 
 type EditorStore = ReturnType<typeof useEditorStore>
 type DiagnosticReporter = (error: unknown) => void
@@ -189,7 +190,10 @@ function copyStatistics(model: ModelView): ModelSummaryDto['statistics'] {
   }
 }
 
-function toModelSummary(model: ModelView): ModelSummaryDto {
+function toModelSummary(
+  model: ModelView,
+  dimensions: readonly [number, number, number] | null,
+): ModelSummaryDto {
   const rootName = model.root.name.trim()
   return {
     modelId: model.modelId,
@@ -204,6 +208,8 @@ function toModelSummary(model: ModelView): ModelSummaryDto {
     contentRevision: model.contentRevision,
     exportedRevision: model.exportedRevision,
     isDirty: model.contentRevision !== model.exportedRevision,
+    ...(model.source.units === undefined ? {} : { units: { ...model.source.units } }),
+    dimensions,
   }
 }
 
@@ -499,6 +505,26 @@ export function createEditorSession(
   let pendingModelRemoval: Promise<void> | null = null
   let pendingWorkspaceClear: Promise<void> | null = null
   let viewport: HTMLElement | null = null
+  const measuredModels = new Map<ModelId, {
+    root: ModelView['root']
+    revision: number
+    dimensions: readonly [number, number, number] | null
+  }>()
+  const summarizeModel = (model: ModelView): ModelSummaryDto => {
+    const cached = measuredModels.get(model.modelId)
+    if (cached?.root === model.root && cached.revision === model.contentRevision) {
+      return toModelSummary(model, cached.dimensions)
+    }
+    let dimensions: readonly [number, number, number] | null = null
+    try {
+      dimensions = getModelDimensions(model.root)
+    } catch (error: unknown) {
+      // Measurement is presentation data; one bad bound must not hide models.
+      reportDiagnostic(error)
+    }
+    measuredModels.set(model.modelId, { root: model.root, revision: model.contentRevision, dimensions })
+    return toModelSummary(model, dimensions)
+  }
 
   const isLifecycleCurrent = (epoch: number): boolean =>
     !disposed && epoch === lifecycleEpoch
@@ -716,8 +742,12 @@ export function createEditorSession(
 
   const syncModelsAndTree = (): void => {
     const models = engine.listModels()
+    const activeIds = new Set(models.map((model) => model.modelId))
+    for (const modelId of measuredModels.keys()) {
+      if (!activeIds.has(modelId)) measuredModels.delete(modelId)
+    }
     safeStoreCall(() => {
-      store.setModels(models.map(toModelSummary))
+      store.setModels(models.map(summarizeModel))
     })
     safeStoreCall(() => {
       store.setSceneTree(projectSceneTree(models).nodes)
@@ -744,7 +774,7 @@ export function createEditorSession(
       return false
     }
     const models = engine.listModels()
-    const summaries = models.map(toModelSummary)
+    const summaries = models.map(summarizeModel)
     const sceneTree = projectSceneTree(models).nodes
     if (!isLifecycleCurrent(epoch)) {
       return false
@@ -769,7 +799,7 @@ export function createEditorSession(
       return false
     }
     const models = engine.listModels()
-    const summaries = models.map(toModelSummary)
+    const summaries = models.map(summarizeModel)
     const sceneTree = projectSceneTree(models).nodes
     if (!isLifecycleCurrent(epoch)) {
       return false
@@ -1946,6 +1976,7 @@ export function createEditorSession(
       lifecycleEpoch += 1
       workspaceGeneration += 1
       viewport = null
+      measuredModels.clear()
       runCleanupActions(
         [
           unsubscribeQueue,

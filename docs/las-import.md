@@ -6,7 +6,7 @@ Imports are limited to 2,000,000 points and 256 MiB per file. There is no automa
 
 ## Coordinates and display
 
-The first point defines `userData.pointCloud.origin`. Local XYZ positions subtract that source point in integer space before scaling into float32 geometry. The Points object's translation holds the original world origin, retaining placement among independently imported clouds. Source coordinate axes and units are unchanged. CRS metadata is stored, never applied as an automatic reprojection. Local float32 coordinates may still round very large local extents; original integer coordinate bytes are not retained.
+The first point defines `userData.pointCloud.origin`. Local XYZ positions subtract that source point in integer space before scaling into float32 geometry. The original Points object's translation holds the source world origin. After parsing, the editor asks for the source length unit and uniformly converts the complete object, including this origin, to metres. Source metadata such as origin, scale and offset remains unchanged. LAS scale/offset decoding does not identify the coordinate system's length unit. Source axes remain unchanged; CRS metadata is stored, never applied as an automatic reprojection. Selecting a length unit cannot convert geographic longitude/latitude to projected metres. Local float32 coordinates may still round very large local extents; original integer coordinate bytes are not retained. See [workspace units](model-units.md).
 
 Points render at a fixed three-pixel size. The output is ordinary glTF POINTS when exported as GLB, not a LAS/LAZ file.
 

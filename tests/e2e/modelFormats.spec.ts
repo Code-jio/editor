@@ -4,6 +4,11 @@ import { fileURLToPath } from 'node:url'
 
 import { expect, test, type Page } from '@playwright/test'
 
+import { acceptFixtureUnitsAsMeters } from './helpers/importUnits'
+
+test.beforeEach(async ({ page }) => {
+  await acceptFixtureUnitsAsMeters(page)
+})
 
 const fixtures = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../fixtures/generated')
 

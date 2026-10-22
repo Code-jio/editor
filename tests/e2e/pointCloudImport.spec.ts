@@ -3,6 +3,11 @@ import path from 'node:path'
 
 import { expect, test } from '@playwright/test'
 
+import { acceptFixtureUnitsAsMeters } from './helpers/importUnits'
+
+test.beforeEach(async ({ page }) => {
+  await acceptFixtureUnitsAsMeters(page)
+})
 
 const sources = [
   'point-cloud/colored-ascii.pcd', 'point-cloud/colored-binary.pcd',

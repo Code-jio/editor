@@ -1,6 +1,7 @@
 import type * as THREE from 'three'
 
 import type { ModelFormat } from '@/services/import/importCapabilities'
+import type { ModelUnitInfo } from './modelUnits'
 import type { EditorError } from './errors'
 
 export type Brand<T, Name extends string> = T & { readonly __brand: Name }
@@ -39,6 +40,7 @@ export interface ModelSource {
   virtualPath: string
   format: ModelFormat
   byteLength: number
+  units?: ModelUnitInfo
 }
 
 export interface ModelStatistics {
@@ -79,6 +81,8 @@ export interface ModelSummaryDto {
   contentRevision: number
   exportedRevision: number
   isDirty: boolean
+  units?: ModelUnitInfo
+  dimensions?: readonly [number, number, number] | null
 }
 
 export interface SceneTreeNodeDto {

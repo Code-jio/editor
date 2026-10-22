@@ -80,6 +80,19 @@ function createFlatModelWithNodeCount(nodeCount: number): ModelView {
 }
 
 describe('scene-tree projection', () => {
+  it('labels unnamed unit-conversion parents with the source file without changing animation names', () => {
+    const root = new Group()
+    const part = new Group()
+    part.name = 'Animated part'
+    root.add(part)
+    const model = createModel('converted', root, { sourceName: 'assembly.fbx' })
+    model.source.units = { sourceUnit: 'cm', metersPerUnit: 0.01, workspaceUnit: 'm', origin: 'file' }
+    const projection = projectSceneTree([model])
+    expect(projection.nodes[0]!.children[0]!.label).toBe('assembly.fbx')
+    expect(projection.nodes[0]!.children[0]!.children[0]!.label).toBe('Animated part')
+    expect(root.name).toBe('')
+  })
+
   it('creates one stable virtual root and uses object UUIDs for every real key', () => {
     const firstRoot = new Group()
     firstRoot.name = 'First'

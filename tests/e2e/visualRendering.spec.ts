@@ -2,6 +2,12 @@ import path from 'node:path'
 
 import { expect, test, type Page } from '@playwright/test'
 
+import { acceptFixtureUnitsAsMeters } from './helpers/importUnits'
+
+test.beforeEach(async ({ page }) => {
+  await acceptFixtureUnitsAsMeters(page)
+})
+
 async function expectResolution(page: Page, ratio: number): Promise<void> {
   await expect.poll(async () => page.locator('.model-viewport__canvas canvas').evaluate((canvas, scale) => {
     const element = canvas as HTMLCanvasElement
