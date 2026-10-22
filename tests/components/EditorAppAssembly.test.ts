@@ -294,7 +294,7 @@ describe('Editor app assembly', () => {
     expect(session.resetSelectedTransform).toHaveBeenCalledTimes(1)
     expect(session.requestSelection).toHaveBeenCalledWith(objectUuid)
     expect(session.exportModel).toHaveBeenCalledWith(modelId)
-    expect(session.retryQueueItem).toHaveBeenCalledWith('queue-1')
+    expect(session.retryQueueItem).toHaveBeenCalledWith('queue-1', undefined)
     expect(session.removeQueueItem).toHaveBeenCalledWith('queue-1')
     expect(session.updateJsonUserDataDraft).toHaveBeenCalledTimes(1)
     expect(session.updateStructuredUserDataDraft).toHaveBeenCalledTimes(1)

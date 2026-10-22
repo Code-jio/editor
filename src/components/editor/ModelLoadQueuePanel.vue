@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, ref } from 'vue'
 
 import type {
   LoadPhase,
@@ -20,10 +20,44 @@ const props = withDefaults(
 )
 
 const emit = defineEmits<{
-  retry: [queueItemId: QueueItemId]
+  retry: [queueItemId: QueueItemId, dependencies?: File[]]
   remove: [queueItemId: QueueItemId]
   toggle: []
 }>()
+
+const dependencyInput = ref<HTMLInputElement>()
+let pendingSupplement: { queueItemId: QueueItemId, attempt: number } | null = null
+
+function canSupplement(item: LoadQueueItemDto): boolean {
+  return item.status === 'failed' && item.error?.code === 'MISSING_DEPENDENCY'
+}
+
+function chooseDependencies(item: LoadQueueItemDto): void {
+  if (props.actionsDisabled || !canSupplement(item)) {
+    return
+  }
+  pendingSupplement = { queueItemId: item.queueItemId, attempt: item.attempt }
+  if (dependencyInput.value !== undefined) {
+    dependencyInput.value.value = ''
+    dependencyInput.value.click()
+  }
+}
+
+function handleDependencies(event: Event): void {
+  const input = event.currentTarget as HTMLInputElement
+  const files = Array.from(input.files ?? [])
+  const target = pendingSupplement
+  pendingSupplement = null
+  input.value = ''
+  const current = props.items.find((item) => item.queueItemId === target?.queueItemId)
+  if (
+    props.actionsDisabled || files.length === 0 || current === undefined
+    || current.attempt !== target?.attempt || !canSupplement(current)
+  ) {
+    return
+  }
+  emit('retry', current.queueItemId, files)
+}
 
 const orderedItems = computed(() =>
   [...props.items].sort(
@@ -90,6 +124,16 @@ function progressPercent(item: LoadQueueItemDto): number | null {
     class="model-load-queue"
     aria-labelledby="load-queue-title"
   >
+    <input
+      ref="dependencyInput"
+      class="model-load-queue__file-input"
+      type="file"
+      multiple
+      aria-label="选择要补齐的依赖文件"
+      :disabled="actionsDisabled"
+      @change="handleDependencies"
+      @cancel="pendingSupplement = null"
+    >
     <button
       name="toggle-queue"
       class="model-load-queue__summary"
@@ -180,6 +224,15 @@ function progressPercent(item: LoadQueueItemDto): number | null {
 
           <div class="model-load-queue__actions">
             <button
+              v-if="canSupplement(item)"
+              name="supplement-dependencies"
+              type="button"
+              :disabled="actionsDisabled"
+              @click="chooseDependencies(item)"
+            >
+              补齐依赖并重试
+            </button>
+            <button
               v-if="canRetry(item)"
               name="retry"
               type="button"
@@ -202,15 +255,20 @@ function progressPercent(item: LoadQueueItemDto): number | null {
           <details
             v-if="item.error !== null || item.warnings.length > 0"
             class="model-load-queue__details"
+            :open="canSupplement(item)"
           >
             <summary>
-              {{ item.error !== null ? '查看错误' : '查看警告' }}
+              {{ canSupplement(item) ? '需要补齐依赖文件' : item.error !== null ? '查看错误' : '查看警告' }}
             </summary>
             <p v-if="item.error !== null">
-              <strong>{{ item.error.userMessage }}</strong>
+              <strong>{{ canSupplement(item) ? '当前发现缺少本地依赖文件。' : item.error.userMessage }}</strong>
               <span v-if="errorResourcePath(item)">
                 资源：{{ errorResourcePath(item) }}
               </span>
+            </p>
+            <p v-if="canSupplement(item)">
+              点击“补齐依赖并重试”，选择缺少的 .bin、.mtl 或纹理文件，可多选。
+              新文件仅用于当前任务，已有路径不会被覆盖；若仍提示缺失，可继续补齐。
             </p>
             <ul v-if="item.warnings.length > 0">
               <li
@@ -226,3 +284,9 @@ function progressPercent(item: LoadQueueItemDto): number | null {
     </div>
   </section>
 </template>
+
+<style scoped>
+.model-load-queue__file-input {
+  display: none;
+}
+</style>

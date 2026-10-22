@@ -449,6 +449,7 @@ describe('ModelLoadQueue', () => {
       batchId: registeredBundle.batchId,
       bundleId: registeredBundle.bundleId,
       listMainFiles: () => registeredBundle.listMainFiles(),
+      addDependencies: vi.fn(),
       createAttempt: vi.fn(),
       release: vi.fn(),
     }

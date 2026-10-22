@@ -398,7 +398,7 @@ export class ModelLoadQueue {
     }
   }
 
-  retry(queueItemId: QueueItemId): void {
+  retry(queueItemId: QueueItemId, dependencies?: readonly File[]): void {
     if (this.#disposed) {
       return
     }
@@ -410,6 +410,20 @@ export class ModelLoadQueue {
 
     if (item === undefined || item.status !== 'failed') {
       return
+    }
+
+    if (dependencies !== undefined) {
+      if (
+        dependencies.length === 0
+        || item.error?.code !== 'MISSING_DEPENDENCY'
+      ) {
+        return
+      }
+      const bundle = this.#registry.get(item.bundleId)
+      if (bundle === undefined) {
+        throw new Error(`ResourceBundle is unavailable: ${item.bundleId}`)
+      }
+      bundle.addDependencies(item.mainFile, dependencies)
     }
 
     item.attempt += 1

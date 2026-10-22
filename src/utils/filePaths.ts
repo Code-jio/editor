@@ -44,6 +44,11 @@ export function normalizeVirtualPath(value: string): string {
   return collapseSegments(normalizeSlashes(decodedPath))
 }
 
+export function normalizeLocalFilePath(value: string): string {
+  // File names are literal paths, not URI references. Keep #, ? and % escapes.
+  return collapseSegments(normalizeSlashes(value))
+}
+
 export function normalizeResourceRequest(value: string): string {
   return canonicalizeResourceRequest(value)
 }

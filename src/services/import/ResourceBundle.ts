@@ -10,7 +10,7 @@ import {
   canonicalizeResourceRequest,
   getCanonicalVirtualBasename,
   getVirtualFilePath,
-  normalizeVirtualPath,
+  normalizeLocalFilePath,
   resolveCanonicalVirtualPath,
 } from '@/utils/filePaths'
 
@@ -46,6 +46,7 @@ export interface ResourceBundle {
   readonly bundleId: ResourceBundleId
   readonly batchId: BatchId
   listMainFiles(): readonly FileDescriptorDto[]
+  addDependencies(mainFile: FileDescriptorDto, files: readonly File[]): void
   createAttempt(mainFile: FileDescriptorDto): ResourceAttempt
   release(): void
 }
@@ -95,6 +96,13 @@ export class ResourceResolutionError extends Error {
   }
 }
 
+export class DependencySupplementError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'DependencySupplementError'
+  }
+}
+
 const DEFAULT_FILE_READER: ResourceFileReader = {
   readAsArrayBuffer: (file) => file.arrayBuffer(),
   readAsText: (file) => file.text(),
@@ -110,7 +118,7 @@ function createFileDescriptor(
   resourceFileId: ResourceFileId,
 ): FileDescriptor {
   const virtualPath = getVirtualFilePath(file)
-  const normalizedPath = normalizeVirtualPath(virtualPath)
+  const normalizedPath = normalizeLocalFilePath(virtualPath)
   const displayName = file.name
 
   return Object.freeze({
@@ -607,6 +615,10 @@ export class LocalResourceBundle implements ResourceBundle {
   #mainFiles: FileDescriptor[]
   readonly #filesById = new Map<ResourceFileId, FileDescriptor>()
   readonly #mainFileIds = new Set<ResourceFileId>()
+  readonly #supplements = new Map<ResourceFileId, {
+    files: readonly FileDescriptor[]
+    indexes: ResourcePathIndexes
+  }>()
   #releaseState: BundleReleaseState = 'active'
 
   constructor(options: CreateResourceBundleOptions) {
@@ -640,7 +652,48 @@ export class LocalResourceBundle implements ResourceBundle {
     return this.#mainFiles.map(toFileDescriptorDto)
   }
 
-  createAttempt(mainFile: FileDescriptorDto): ResourceAttempt {
+  addDependencies(mainFile: FileDescriptorDto, files: readonly File[]): void {
+    const ownedMainFile = this.#getOwnedMainFile(mainFile)
+    if (files.length === 0) {
+      return
+    }
+    const previous = this.#supplements.get(ownedMainFile.resourceFileId)
+    const combined = [...this.#files, ...(previous?.files ?? [])]
+    const occupiedPaths = new Set(
+      combined.map((descriptor) => descriptor.normalizedPath.toLowerCase()),
+    )
+    const issuedIds = new Set(combined.map((descriptor) => descriptor.resourceFileId))
+    const additions: FileDescriptor[] = []
+
+    for (const file of files) {
+      if (isSupportedMainFileName(file.name)) {
+        throw new DependencySupplementError(
+          `“${file.name}”是主模型。这里只补充依赖文件；请通过“加载模型”导入新模型。`,
+        )
+      }
+      const descriptor = createFileDescriptor(
+        file,
+        issueUniqueResourceFileId(createResourceFileId, issuedIds),
+      )
+      const key = descriptor.normalizedPath.toLowerCase()
+      if (occupiedPaths.has(key)) {
+        throw new DependencySupplementError(
+          `路径“${descriptor.virtualPath}”已存在，本次文件均未加入。请只选择尚未加入的依赖；已有文件不会被覆盖。`,
+        )
+      }
+      occupiedPaths.add(key)
+      additions.push(descriptor)
+    }
+
+    // Commit only after the entire selection is valid. Each main file has its
+    // own immutable lookup snapshot; other queue items retain the original.
+    this.#supplements.set(ownedMainFile.resourceFileId, {
+      files: [...(previous?.files ?? []), ...additions],
+      indexes: createResourcePathIndexes([...combined, ...additions]),
+    })
+  }
+
+  #getOwnedMainFile(mainFile: FileDescriptorDto): FileDescriptor {
     if (this.#releaseState !== 'active') {
       throw new Error(
         this.#releaseState === 'released'
@@ -657,9 +710,15 @@ export class LocalResourceBundle implements ResourceBundle {
       throw new Error('Main file does not belong to this ResourceBundle')
     }
 
+    return ownedMainFile
+  }
+
+  createAttempt(mainFile: FileDescriptorDto): ResourceAttempt {
+    const ownedMainFile = this.#getOwnedMainFile(mainFile)
     const attempt = new LocalResourceAttempt(
       ownedMainFile,
-      this.#pathIndexes,
+      this.#supplements.get(ownedMainFile.resourceFileId)?.indexes
+        ?? this.#pathIndexes,
       this.#fileReader,
       this.#objectUrls,
       () => this.#attemptCleanups.delete(attempt),
@@ -703,6 +762,7 @@ export class LocalResourceBundle implements ResourceBundle {
     try {
       this.#filesById.clear()
       this.#mainFileIds.clear()
+      this.#supplements.clear()
       this.#pathIndexes.exactRelativePath.clear()
       this.#pathIndexes.insensitiveRelativePath.clear()
       this.#pathIndexes.exactBasename.clear()

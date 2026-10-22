@@ -158,11 +158,12 @@ function toggleQueue(): void {
   })
 }
 
-function retryQueueItem(queueItemId: Parameters<
-  typeof session.retryQueueItem
->[0]): void {
+function retryQueueItem(
+  queueItemId: Parameters<typeof session.retryQueueItem>[0],
+  dependencies?: File[],
+): void {
   try {
-    session.retryQueueItem(queueItemId)
+    session.retryQueueItem(queueItemId, dependencies)
   } catch {
     reportInteractionError('无法重试队列项')
   }

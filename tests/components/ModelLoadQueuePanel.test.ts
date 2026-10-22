@@ -33,6 +33,79 @@ function queueItem(
 }
 
 describe('ModelLoadQueuePanel', () => {
+  function missingItem(): LoadQueueItemDto {
+    return queueItem('missing', 0, {
+      status: 'failed',
+      error: {
+        code: 'MISSING_DEPENDENCY',
+        severity: 'blocking',
+        userMessage: 'A required dependency is missing.',
+        resourcePath: 'textures/checker.png',
+        recoverable: true,
+        scope: { kind: 'queue-item', queueItemId: 'missing' as QueueItemId },
+      },
+    })
+  }
+
+  it('explains the missing path and explicitly selects dependencies for this task', async () => {
+    const item = missingItem()
+    const wrapper = mount(ModelLoadQueuePanel, {
+      props: { items: [item], open: true },
+    })
+    expect(wrapper.text()).toContain('textures/checker.png')
+    expect(wrapper.text()).toContain('仅用于当前任务')
+    expect(wrapper.get('details').attributes('open')).toBeDefined()
+    await wrapper.get('button[name="supplement-dependencies"]').trigger('click')
+    const input = wrapper.get<HTMLInputElement>('input[type="file"]')
+    const texture = new File(['texture'], 'checker.png')
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [texture] })
+    await input.trigger('change')
+    expect(wrapper.emitted('retry')).toEqual([[item.queueItemId, [texture]]])
+    expect(input.element.value).toBe('')
+  })
+
+  it('ignores cancelled, cleared, superseded, and busy picker responses', async () => {
+    const item = missingItem()
+    const wrapper = mount(ModelLoadQueuePanel, {
+      props: { items: [item], open: true },
+    })
+    const input = wrapper.get<HTMLInputElement>('input[type="file"]')
+    const choose = async () => {
+      await wrapper.get('button[name="supplement-dependencies"]').trigger('click')
+      Object.defineProperty(input.element, 'files', {
+        configurable: true, value: [new File(['mesh'], 'mesh.bin')],
+      })
+    }
+    await choose()
+    await input.trigger('cancel')
+    await input.trigger('change')
+    expect(wrapper.emitted('retry')).toBeUndefined()
+    await choose()
+    await wrapper.setProps({ items: [] })
+    await input.trigger('change')
+    expect(wrapper.emitted('retry')).toBeUndefined()
+    await wrapper.setProps({ items: [item] })
+    await choose()
+    await wrapper.setProps({ items: [{ ...item, attempt: item.attempt + 1 }] })
+    await input.trigger('change')
+    expect(wrapper.emitted('retry')).toBeUndefined()
+    await choose()
+    await wrapper.setProps({ actionsDisabled: true })
+    await input.trigger('change')
+    expect(wrapper.emitted('retry')).toBeUndefined()
+  })
+
+  it('offers supplements only for missing local dependencies', () => {
+    const item = missingItem()
+    const wrapper = mount(ModelLoadQueuePanel, {
+      props: {
+        items: [{ ...item, error: { ...item.error!, code: 'REMOTE_DEPENDENCY_BLOCKED' } }],
+        open: true,
+      },
+    })
+    expect(wrapper.find('button[name="supplement-dependencies"]').exists()).toBe(false)
+  })
+
   it('renders stable order, truthful progress, and legal queue actions', async () => {
     const failed = queueItem('failed', 2, {
       status: 'failed',

@@ -270,6 +270,66 @@ function installNetworkProbe(): {
 }
 
 describe('ModelImportService production adapters', () => {
+  it('loads glTF dependencies whose literal file names contain # and % escapes', async () => {
+    const modelResponse = await fetch(gltfModelUrl)
+    const modelText = (await modelResponse.text())
+      .replace('mesh.bin', 'mesh%231.bin')
+      .replace('textures/checker.png', 'textures/checker%2520image.png')
+    const files = await Promise.all([
+      fixtureFile({ url: gltfMeshUrl, virtualPath: 'mesh#1.bin' }),
+      fixtureFile({
+        url: gltfTextureUrl,
+        virtualPath: 'textures/checker%20image.png',
+      }),
+    ])
+    const harness = createHarnessFromFiles(
+      [new File([modelText], 'model.gltf'), ...files],
+      'model.gltf',
+    )
+    const imported = await new ModelImportService().import(
+      harness.item,
+      harness.attempt,
+      context(harness.phases),
+    )
+
+    validExpectations(imported)
+    expect(harness.createdUrls).toHaveLength(2)
+    disposeCollectedModelResources(imported.resources)
+  })
+
+  it('retains a swallowed dependency error arriving after parse returns and disposes the incomplete model', async () => {
+    const harness = await createHarness([
+      { url: gltfModelUrl, virtualPath: 'model.gltf' },
+    ], 'model.gltf')
+    const geometry = new THREE.BufferGeometry()
+    const material = new THREE.MeshBasicMaterial()
+    const root = new THREE.Mesh(geometry, material)
+    const disposeGeometry = vi.spyOn(geometry, 'dispose')
+    const disposeMaterial = vi.spyOn(material, 'dispose')
+    const service = new ModelImportService({
+      adapters: [{
+        formats: ['gltf'],
+        async parse({ manager }) {
+          manager.itemStart('delayed-texture')
+          setTimeout(() => {
+            try {
+              manager.resolveURL('late/checker.png')
+            } catch {
+              // Model loaders may swallow texture errors and retain the root.
+            } finally {
+              manager.itemEnd('delayed-texture')
+            }
+          }, 10)
+          return { root, animations: [], warnings: [] }
+        },
+      }],
+    })
+    await expect(service.import(harness.item, harness.attempt, context(harness.phases)))
+      .rejects.toMatchObject({ code: 'MISSING_DEPENDENCY', resourcePath: 'late/checker.png' })
+    expect(disposeGeometry).toHaveBeenCalledTimes(1)
+    expect(disposeMaterial).toHaveBeenCalledTimes(1)
+  })
+
   it('loads the self-contained GLB fixture', async () => {
     const harness = await createHarness(
       [{ url: triangleGlbUrl, virtualPath: 'triangle.glb' }],

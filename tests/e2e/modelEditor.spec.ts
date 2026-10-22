@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url'
 import {
   expect,
   test,
+  type FileChooser,
   type Locator,
   type Page,
 } from '@playwright/test'
@@ -848,6 +849,126 @@ test('15: transforms and resets one selected mesh through the real viewport gizm
   await rotate.click()
   await expect(rotate).toHaveAttribute('aria-pressed', 'true')
   await expect(translate).toHaveAttribute('aria-pressed', 'false')
+  expect(runtime.pageErrors).toEqual([])
+  expect(runtime.externalRequests).toEqual([])
+})
+
+test('16: supplements a failed task through the file picker and round-trips edited extras', async ({ page }, testInfo) => {
+  const runtime = observeRuntime(page)
+  await page.setViewportSize({ width: 1440, height: 1000 })
+  await dropFlatFixture(page, 'triangle.glb', 'safe.glb')
+  await expectModelCount(page, 1)
+  await dropFlatFixture(page, 'gltf/model.gltf', 'recover.gltf')
+  await waitForQueueIdle(page)
+  await openQueue(page)
+  const task = page.locator('[data-queue-item]').filter({ hasText: 'recover.gltf' })
+  await expect(task).toContainText('当前发现缺少本地依赖文件')
+  await expect(task).toContainText('mesh.bin')
+  await page.screenshot({ path: testInfo.outputPath('recovery-needs-files.png'), fullPage: true })
+
+  const chooseDependencies = async (files: Parameters<FileChooser['setFiles']>[0]) => {
+    const chooserPromise = page.waitForEvent('filechooser')
+    await task.getByRole('button', { name: '补齐依赖并重试' }).click()
+    await (await chooserPromise).setFiles(files)
+  }
+
+  // An empty selection behaves like cancellation; a wrong file can be followed
+  // by another supplement without resubmitting the main model.
+  const initialAttempt = await task.locator('.model-load-queue__identity small').textContent()
+  await chooseDependencies([])
+  await expect(task.locator('.model-load-queue__identity small')).toHaveText(initialAttempt!)
+  const wrong = { name: 'unrelated.txt', mimeType: 'text/plain', buffer: Buffer.from('unrelated') }
+  await chooseDependencies([wrong])
+  await expect(task).toHaveClass(/is-failed/u)
+  await expect(task).toContainText('mesh.bin')
+  const failedAttempt = await task.locator('.model-load-queue__identity small').textContent()
+  await chooseDependencies([wrong])
+  await expect(page.getByRole('alert')).toContainText('已存在')
+  await expect(task.locator('.model-load-queue__identity small')).toHaveText(failedAttempt!)
+  await expectModelCount(page, 1)
+
+  await chooseDependencies([
+    await fixturePayload('gltf/mesh.bin'),
+    await fixturePayload('gltf/textures/checker.png'),
+  ])
+  await expect(task).toHaveClass(/is-succeeded/u)
+  await expectModelCount(page, 2)
+  await expect(page.locator('[data-queue-item]')).toHaveCount(2)
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await page.locator('.scene-tree-node').filter({
+    has: page.locator('.scene-tree-node__label', { hasText: /^Triangle$/u }),
+  }).last().click()
+  await editJson(page, { recoveredFromMissingFiles: true, part: { id: 7 } })
+  await page.screenshot({ path: testInfo.outputPath('recovery-edited.png'), fullPage: true })
+
+  const downloadPromise = page.waitForEvent('download')
+  await page.locator('.editor-toolbar button[name="export-selected"]').click()
+  const download = await downloadPromise
+  expect(download.suggestedFilename()).toBe('recover-edited.glb')
+  const bytes = await readFile((await download.path())!)
+  await clearWorkspace(page)
+  await expectModelCount(page, 0)
+  await dropBuffer(page, download.suggestedFilename(), bytes)
+  await expectModelCount(page, 1)
+  await page.getByRole('textbox', { name: '搜索场景树' }).fill('recoveredFromMissingFiles')
+  await page.locator('[data-search-match="true"]').click()
+  await page.locator('[data-mode="json"]').click()
+  await expect(page.locator('[data-testid="json-editor"]')).toHaveValue(/"recoveredFromMissingFiles": true/u)
+  await expect(page.locator('[data-testid="json-editor"]')).toHaveValue(/"id": 7/u)
+  await page.screenshot({ path: testInfo.outputPath('recovery-round-trip.png'), fullPage: true })
+  expect(runtime.pageErrors).toEqual([])
+  expect(runtime.externalRequests).toEqual([])
+})
+
+test('17: clearing an active supplemented load prevents resurrection and releases dependency URLs', async ({ page }) => {
+  const runtime = observeRuntime(page)
+  await dropFlatFixture(page, 'missing-dependency/model.gltf', 'cancel-recovery.gltf')
+  await waitForQueueIdle(page)
+  await openQueue(page)
+  const task = page.locator('[data-queue-item]').filter({ hasText: 'cancel-recovery.gltf' })
+  await expect(task).toContainText('missing/mesh.bin')
+  await page.evaluate(() => {
+    const createUrl = URL.createObjectURL
+    const revokeUrl = URL.revokeObjectURL
+    const state = { started: false, created: [] as string[], revoked: [] as string[], release: () => {} }
+    const gate = new Promise<void>((resolve) => { state.release = resolve })
+    // The loader fetches the supplemented buffer via Blob URL. Hold that read
+    // after URL creation so clearing races with real dependency activity.
+    const originalFetch = window.fetch
+    window.fetch = async (...args) => {
+      const request = args[0]
+      const url = typeof request === 'string' ? request : request instanceof URL ? request.href : request.url
+      if (url.startsWith('blob:')) {
+        state.started = true
+        await gate
+      }
+      return originalFetch(...args)
+    }
+    URL.createObjectURL = (blob) => {
+      const url = createUrl.call(URL, blob)
+      state.created.push(url)
+      return url
+    }
+    URL.revokeObjectURL = (url) => {
+      state.revoked.push(url)
+      revokeUrl.call(URL, url)
+    }
+    Reflect.set(window, '__recoveryLoad', state)
+  })
+  const chooserPromise = page.waitForEvent('filechooser')
+  await task.getByRole('button', { name: '补齐依赖并重试' }).click()
+  await (await chooserPromise).setFiles(await fixturePayload('gltf/mesh.bin'))
+  await expect.poll(() => page.evaluate(() => Reflect.get(window, '__recoveryLoad').started)).toBe(true)
+  await clearWorkspace(page)
+  await page.evaluate(() => Reflect.get(window, '__recoveryLoad').release())
+  await waitForQueueIdle(page)
+  await expectModelCount(page, 0)
+  const urls = await page.evaluate(() => {
+    const state = Reflect.get(window, '__recoveryLoad') as { created: string[], revoked: string[] }
+    return { created: state.created, revoked: state.revoked }
+  })
+  expect(urls.created).toHaveLength(1)
+  expect(urls.revoked).toEqual(urls.created)
   expect(runtime.pageErrors).toEqual([])
   expect(runtime.externalRequests).toEqual([])
 })

@@ -134,6 +134,21 @@ describe('file paths', () => {
 })
 
 describe('ResourceBundle dependency resolution', () => {
+  it.each([
+    ['checker#1.png', 'checker%231.png'],
+    ['checker%20image.png', 'checker%2520image.png'],
+  ])('preserves literal filename characters in %s', (name, request) => {
+    const resource = createFile(name, { virtualPath: `drop/textures/${name}` })
+    const { bundle, createObjectURL } = createHarness([
+      createFile('model.gltf', { virtualPath: 'drop/model.gltf' }),
+      resource,
+    ])
+    const attempt = bundle.createAttempt(bundle.listMainFiles()[0]!)
+
+    expect(attempt.resolve(`textures/${request}`)).toBe('blob:attempt/1')
+    expect(createObjectURL).toHaveBeenCalledWith(resource)
+  })
+
   it('lists supported main files in stable input order', () => {
     const files = [
       createFile('texture.png'),

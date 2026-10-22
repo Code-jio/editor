@@ -12,7 +12,10 @@ import {
   toModelImportError,
   unsupportedFormatError,
 } from '@/services/import/importErrors'
-import type { ResourceAttempt } from '@/services/import/ResourceBundle'
+import {
+  ResourceResolutionError,
+  type ResourceAttempt,
+} from '@/services/import/ResourceBundle'
 import type {
   ImportedModel,
   LoadPhase,
@@ -322,9 +325,19 @@ export class ModelImportService {
       manager,
       this.#loadingActivity,
     )
-    manager.setURLModifier((url) =>
-      resolveAdapterUrl(manager, attempt, url),
-    )
+    const resolutionErrors: ResourceResolutionError[] = []
+    manager.setURLModifier((url) => {
+      try {
+        return resolveAdapterUrl(manager, attempt, url)
+      } catch (error) {
+        // Some loaders recover from a missing texture by returning a model
+        // without it. Keep the actionable path so the queue can be repaired.
+        if (error instanceof ResourceResolutionError) {
+          resolutionErrors.push(error)
+        }
+        throw error
+      }
+    })
     context.reportProgress(null)
     context.reportPhase('reading')
     context.reportPhase('resolving-dependencies')
@@ -343,6 +356,14 @@ export class ModelImportService {
       parseError = error
     }
 
+    const blockingResolutionError = () => resolutionErrors.find((error) =>
+      !parsed?.warnings.some((warning) =>
+        error.code === 'MISSING_DEPENDENCY'
+        && warning.code === 'MISSING_MATERIAL_LIBRARY'
+        && warning.resourcePath === error.resourcePath,
+      ),
+    )
+
     const collectParsedRootResources = (): void => {
       if (parsed === undefined) {
         return
@@ -356,9 +377,22 @@ export class ModelImportService {
     }
 
     try {
-      await activity.waitForIdle()
+      let loadingError: unknown
+      try {
+        await activity.waitForIdle()
+      } catch (error) {
+        loadingError = error
+      }
+      const primaryError = parseError ?? blockingResolutionError() ?? loadingError
+      if (loadingError !== undefined) {
+        throw primaryError
+      }
       if (parseError !== undefined) {
         throw parseError
+      }
+      const unresolvedDependency = blockingResolutionError()
+      if (unresolvedDependency !== undefined) {
+        throw unresolvedDependency
       }
       if (parsed?.root?.isObject3D !== true) {
         throw new TypeError('The import adapter returned no Object3D root.')

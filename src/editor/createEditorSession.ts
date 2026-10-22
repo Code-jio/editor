@@ -24,7 +24,10 @@ import {
   OperationCancelled,
   type ImportContext,
 } from '@/services/import/ModelLoadQueue'
-import type { ResourceAttempt } from '@/services/import/ResourceBundle'
+import {
+  DependencySupplementError,
+  type ResourceAttempt,
+} from '@/services/import/ResourceBundle'
 import {
   ResourceBundleRegistry,
   type ResourceBundleRegistryOptions,
@@ -139,7 +142,7 @@ export interface EditorSession {
   exportModel(modelId: ModelId): Promise<void>
   removeSelectedModel(): Promise<void>
   clearWorkspace(): Promise<void>
-  retryQueueItem(id: QueueItemId): void
+  retryQueueItem(id: QueueItemId, dependencies?: readonly File[]): void
   removeQueueItem(id: QueueItemId): void
   frameAll(): void
   frameSelectedModel(): void
@@ -1766,11 +1769,27 @@ export function createEditorSession(
       executeExport({ kind: 'model', modelId }),
     removeSelectedModel: requestModelRemoval,
     clearWorkspace: requestWorkspaceClear,
-    retryQueueItem: (id) => {
-      if (disposed) {
+    retryQueueItem: (id, dependencies) => {
+      if (disposed || !store.operationAvailability.canRetryQueueItems) {
         return
       }
-      queue.retry(id)
+      try {
+        queue.retry(id, dependencies)
+        if (dependencies !== undefined) {
+          safeStoreCall(() => store.dismissFeedback(`dependency-supplement:${id}`))
+        }
+      } catch (error) {
+        if (!(error instanceof DependencySupplementError)) {
+          throw error
+        }
+        safeStoreCall(() => store.addFeedback({
+          id: `dependency-supplement:${id}`,
+          level: 'error',
+          title: '依赖文件未加入',
+          detail: error.message,
+          persistent: true,
+        }))
+      }
       syncQueue()
     },
     removeQueueItem: (id) => {
