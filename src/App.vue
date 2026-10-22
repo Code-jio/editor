@@ -20,6 +20,7 @@ import ModelStatusBar from '@/components/editor/ModelStatusBar.vue'
 import ModelViewport from '@/components/editor/ModelViewport.vue'
 import SceneTreePanel from '@/components/editor/SceneTreePanel.vue'
 import UserDataInspector from '@/components/editor/UserDataInspector.vue'
+import OptimizationPanel from '@/components/editor/OptimizationPanel.vue'
 import { provideEditorSession } from '@/composables/useEditorSession'
 import { createEditorSession } from '@/editor/createEditorSession'
 import { handleHistoryShortcut } from '@/editor/historyShortcuts'
@@ -49,6 +50,11 @@ const session = createEditorSession({
   importOptions: { resolveImportUnit: dialogController.resolveImportUnit },
 })
 const store = session.store
+const inspectorTab = ref<'properties' | 'optimization'>('properties')
+watch(inspectorTab, (tab) => {
+  if (tab === 'optimization') void session.optimization.refreshService()
+  else session.optimization.setView('original')
+})
 
 provideEditorSession(session)
 
@@ -324,33 +330,75 @@ onBeforeUnmount(() => {
         v-if="visibleLoadingProgress !== null"
         :progress="visibleLoadingProgress"
       />
+      <div
+        v-if="inspectorTab === 'optimization' && session.optimization.state.status === 'ready' && !session.optimization.state.applied && session.optimization.state.view === 'split'"
+        class="editor-app__comparison"
+        aria-label="左侧原始模型，右侧优化后模型"
+      >
+        <span>原始</span><span>优化后</span>
+      </div>
     </template>
 
     <template #inspector>
-      <UserDataInspector
-        :model-details="selectedModelDetails"
-        :selection="selectedInspectorObject"
-        :is-virtual-root="false"
-        :draft="store.userDataDraft"
-        :baseline="store.userDataBaseline"
-        :json-text="store.userDataJsonText"
-        :mode="store.userDataEditorMode"
-        :dirty="store.userDataDraftDirty"
-        :draft-revision="store.userDataDraftRevision"
-        :validation-issues="store.validationIssues"
-        :applying="store.operationFlags.isApplyingDraft"
-        :disabled="inspectorDisabled"
-        @update:draft="updateStructuredDraft"
-        @update:json-text="updateJsonDraft"
-        @invalid-edit="updateInvalidFormDraft"
-        @request-mode="
-          runSessionOperation(() => session.requestEditorMode($event))
-        "
-        @apply="
-          runSessionOperation(session.applyUserDataDraft)
-        "
-        @cancel="session.discardUserDataDraft()"
-      />
+      <div class="editor-app__inspector">
+        <nav
+          class="editor-app__tabs"
+          aria-label="模型检查器"
+        >
+          <button
+            type="button"
+            :aria-pressed="inspectorTab === 'properties'"
+            @click="inspectorTab = 'properties'"
+          >
+            属性
+          </button>
+          <button
+            type="button"
+            :aria-pressed="inspectorTab === 'optimization'"
+            @click="inspectorTab = 'optimization'"
+          >
+            优化
+          </button>
+        </nav>
+        <UserDataInspector
+          v-show="inspectorTab === 'properties'"
+          :model-details="selectedModelDetails"
+          :selection="selectedInspectorObject"
+          :is-virtual-root="false"
+          :draft="store.userDataDraft"
+          :baseline="store.userDataBaseline"
+          :json-text="store.userDataJsonText"
+          :mode="store.userDataEditorMode"
+          :dirty="store.userDataDraftDirty"
+          :draft-revision="store.userDataDraftRevision"
+          :validation-issues="store.validationIssues"
+          :applying="store.operationFlags.isApplyingDraft"
+          :disabled="inspectorDisabled"
+          @update:draft="updateStructuredDraft"
+          @update:json-text="updateJsonDraft"
+          @invalid-edit="updateInvalidFormDraft"
+          @request-mode="
+            runSessionOperation(() => session.requestEditorMode($event))
+          "
+          @apply="
+            runSessionOperation(session.applyUserDataDraft)
+          "
+          @cancel="session.discardUserDataDraft()"
+        />
+        <OptimizationPanel
+          v-if="inspectorTab === 'optimization'"
+          :state="session.optimization.state"
+          :parameters="session.optimization.parameters"
+          @start="session.optimization.start()"
+          @parameters-change="session.optimization.updateParameters($event)"
+          @view-change="session.optimization.setView($event)"
+          @display-change="session.optimization.setDisplay($event)"
+          @apply="session.optimization.apply()"
+          @download="session.optimization.download()"
+          @close="session.optimization.close()"
+          @refresh-service="session.optimization.refreshService()"
+        />
+      </div>
     </template>
 
     <template #queue>
@@ -382,6 +430,18 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
+.editor-app__comparison { position: absolute; inset: 0; pointer-events: none; display: grid; grid-template-columns: 1fr 1fr; z-index: 1; }
+.editor-app__comparison span { padding: 12px; color: #efeee9; font-size: 11px; text-shadow: 0 1px 4px #000; }
+.editor-app__comparison span + span { border-left: 1px solid #a6a6a655; }
+.editor-app__inspector { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.editor-app__inspector > :last-child { flex: 1; min-height: 0; }
+/* The tabs replace the standalone inspector heading. Its hidden title remains
+   the aside's accessible label; avoid spending a second row on "属性". */
+.editor-app__inspector :deep(.inspector-header) { display: none; }
+.editor-app__tabs { display: flex; gap: 4px; padding: 8px 16px; border-bottom: 1px solid var(--line, #dedbd4); flex-shrink: 0; }
+.editor-app__tabs button { border: 0; background: transparent; color: var(--text-secondary, #777269); padding: 6px 14px; border-radius: 5px; cursor: pointer; font: inherit; font-size: 12px; }
+.editor-app__tabs button[aria-pressed="true"] { background: #ede6dc; color: #8d5230; font-weight: 600; }
+.editor-app__tabs button:focus-visible { outline: 2px solid #a66d48; outline-offset: 2px; }
 .editor-app__title {
   position: absolute;
   overflow: hidden;
