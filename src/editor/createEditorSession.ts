@@ -10,6 +10,7 @@ import {
 } from '@/editor/EditorEngine'
 import { createSafeDiagnosticReporter } from '@/editor/events'
 import { disposeCollectedModelResources } from '@/editor/ResourceRegistry'
+import { yieldForPaint } from '@/editor/yieldForPaint'
 import { BrowserDownloadPort } from '@/services/export/downloadArtifact'
 import {
   GlbExportService,
@@ -110,6 +111,7 @@ export interface CreateEditorSessionOptions {
   readonly importOptions?: ModelImportServiceOptions
   readonly exportOptions?: GlbExportServiceOptions
   readonly operationIdFactory?: () => string
+  readonly beforeImportPaint?: (signal?: AbortSignal) => Promise<void>
 }
 
 export interface EditorSession {
@@ -924,6 +926,14 @@ export function createEditorSession(
       attempt: ResourceAttempt,
       context: ImportContext,
     ): Promise<void> => {
+      await (options.beforeImportPaint ?? yieldForPaint)(context.signal)
+      context.signal?.throwIfAborted()
+      if (
+        disposed
+        || context.workspaceGeneration !== workspaceGeneration
+      ) {
+        throw new OperationCancelled()
+      }
       const imported = await importService.import(item, attempt, context)
       if (
         disposed

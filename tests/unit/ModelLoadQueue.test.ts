@@ -212,6 +212,35 @@ async function flushQueueContinuation(): Promise<void> {
 }
 
 describe('ModelLoadQueue', () => {
+  it('keeps progress scoped to its phase and sanitizes non-finite or out-of-range reports', async () => {
+    const { registry, createBundle } = createRegistryHarness()
+    const controlled = createControlledExecutor()
+    const queue = createQueue(registry, controlled.executor)
+    queue.appendBatch(createBundle(['progress.glb']))
+    const call = await controlled.waitForCall(0)
+    const snapshot = () => getItem(queue, call.item.queueItemId)
+    call.context.reportPhase('parsing')
+    call.context.reportProgress(0.4)
+    call.context.reportPhase('parsing')
+    expect(snapshot().progress).toBe(0.4)
+    call.context.reportProgress(1)
+    call.context.reportPhase('committing')
+    expect(snapshot()).toMatchObject({ phase: 'committing', progress: null })
+    for (const progress of [NaN, Infinity, -Infinity, null]) {
+      call.context.reportProgress(progress)
+      expect(snapshot().progress).toBeNull()
+    }
+    call.context.reportProgress(-0.2)
+    expect(snapshot().progress).toBe(0)
+    call.context.reportProgress(1.2)
+    expect(snapshot().progress).toBe(1)
+    const idle = waitForIdle(queue)
+    call.gate.resolve()
+    await idle
+    expect(snapshot()).toMatchObject({ status: 'succeeded', phase: 'finished', progress: 1 })
+    queue.dispose()
+  })
+
   it('stores DTO-only items and asks the retained bundle to recover each attempt', async () => {
     const { registry, createBundle } = createRegistryHarness()
     const bundle = createBundle(['models/triangle.glb'])

@@ -31,6 +31,7 @@ const props = withDefaults(
     canAddBatch: boolean
     hasModels: boolean
     viewportBlocked?: boolean
+    loading?: boolean
     viewportWidth?: number
     busy?: boolean
     busyLabel?: string
@@ -39,6 +40,7 @@ const props = withDefaults(
   {
     viewportWidth: undefined,
     viewportBlocked: false,
+    loading: false,
     busy: false,
     busyLabel: '正在处理',
     feedback: () => [],
@@ -351,7 +353,7 @@ onBeforeUnmount(() => {
       >
         <slot name="viewport" />
         <ModelDropOverlay
-          v-if="!viewportBlocked"
+          v-if="!viewportBlocked && !loading"
           :active="dragActive"
           :disabled="!canAddBatch"
           :has-models="hasModels"

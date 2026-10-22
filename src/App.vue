@@ -5,6 +5,7 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
+  shallowRef,
   watch,
 } from 'vue'
 
@@ -14,6 +15,7 @@ import EditorDialogHost, {
 import EditorShell from '@/components/editor/EditorShell.vue'
 import EditorToolbar from '@/components/editor/EditorToolbar.vue'
 import ModelLoadQueuePanel from '@/components/editor/ModelLoadQueuePanel.vue'
+import ModelLoadingOverlay from '@/components/editor/ModelLoadingOverlay.vue'
 import ModelStatusBar from '@/components/editor/ModelStatusBar.vue'
 import ModelViewport from '@/components/editor/ModelViewport.vue'
 import SceneTreePanel from '@/components/editor/SceneTreePanel.vue'
@@ -21,6 +23,10 @@ import UserDataInspector from '@/components/editor/UserDataInspector.vue'
 import { provideEditorSession } from '@/composables/useEditorSession'
 import { createEditorSession } from '@/editor/createEditorSession'
 import { handleHistoryShortcut } from '@/editor/historyShortcuts'
+import {
+  createModelLoadingProgressTracker,
+  type ModelLoadingProgress,
+} from '@/editor/modelLoadingProgress'
 import type {
   ModelId,
   ObjectUuid,
@@ -48,6 +54,20 @@ provideEditorSession(session)
 const treeSearchQuery = ref('')
 const expandedTreeKeys = ref<string[] | undefined>()
 const viewportError = ref<string | null>(null)
+const loadingTracker = createModelLoadingProgressTracker()
+const loadingProgress = shallowRef<ModelLoadingProgress | null>(null)
+watch(
+  () => [store.queueItems, store.workspaceGeneration] as const,
+  ([items, generation]) => {
+    loadingProgress.value = loadingTracker.update(items, generation)
+  },
+  { immediate: true, flush: 'sync' },
+)
+const visibleLoadingProgress = computed(() =>
+  viewportError.value === null && !store.operationFlags.isClearingWorkspace
+    ? loadingProgress.value
+    : null,
+)
 let feedbackSequence = 0
 
 const totalBytes = computed(() =>
@@ -214,6 +234,7 @@ onBeforeUnmount(() => {
     :can-add-batch="store.operationAvailability.canAddBatch"
     :has-models="store.hasModels"
     :viewport-blocked="viewportError !== null"
+    :loading="visibleLoadingProgress !== null"
     :busy="busy"
     :busy-label="busyLabel"
     :feedback="store.feedback"
@@ -269,7 +290,9 @@ onBeforeUnmount(() => {
       <ModelViewport
         :port="session"
         :has-models="store.hasModels"
-        :disabled="!store.operationAvailability.canUseViewport"
+        :disabled="!store.operationAvailability.canUseViewport || visibleLoadingProgress !== null"
+        :inert="visibleLoadingProgress !== null ? true : undefined"
+        :aria-busy="visibleLoadingProgress !== null"
         :drop-disabled="
           busy || !store.operationAvailability.canAddBatch
         "
@@ -278,6 +301,10 @@ onBeforeUnmount(() => {
         @selection-error="
           reportInteractionError('无法从视口选择对象')
         "
+      />
+      <ModelLoadingOverlay
+        v-if="visibleLoadingProgress !== null"
+        :progress="visibleLoadingProgress"
       />
     </template>
 

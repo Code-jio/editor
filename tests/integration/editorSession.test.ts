@@ -307,6 +307,7 @@ function createHarness(options: {
   diagnostics?: (error: unknown) => void
   scheduleRender?: (callback: FrameRequestCallback) => number
   raycastTarget?: () => THREE.Object3D | undefined
+  beforeImportPaint?: (signal?: AbortSignal) => Promise<void>
 } = {}): {
   session: EditorSession
   adapter: ControlledAdapter
@@ -325,6 +326,7 @@ function createHarness(options: {
     download,
     beforeUnload,
     diagnosticReporter: options.diagnostics,
+    beforeImportPaint: options.beforeImportPaint ?? (() => Promise.resolve()),
     importOptions: { adapters: [adapter] },
     exportOptions: {
       exporterFactory: () => ({
@@ -357,6 +359,42 @@ function createHarness(options: {
 }
 
 describe('EditorSession transactions', () => {
+  it('publishes loading before parsing and resumes only after the paint opportunity', async () => {
+    const paint = deferred<void>()
+    const harness = createHarness({ beforeImportPaint: () => paint.promise })
+    harness.adapter.enqueue(adapterResult(createModelRoot('AfterPaint')))
+    appendGlbs(harness.session, 'after-paint')
+    expect(harness.session.store.queueItems[0]).toMatchObject({ status: 'loading', phase: 'reading' })
+    expect(harness.adapter.calls).toHaveLength(0)
+    paint.resolve()
+    await waitForModels(harness.session, 1)
+    expect(harness.adapter.calls).toHaveLength(1)
+    harness.session.dispose()
+  })
+
+  it.each(['clear', 'dispose'] as const)('does not begin stale parsing after %s during the paint opportunity', async (operation) => {
+    const paint = deferred<void>()
+    let signal: AbortSignal | undefined
+    const harness = createHarness({ beforeImportPaint: (value) => {
+      signal = value
+      return paint.promise
+    } })
+    harness.adapter.enqueue(adapterResult(createModelRoot('StalePaint')))
+    appendGlbs(harness.session, 'stale-paint')
+    expect(harness.adapter.calls).toHaveLength(0)
+    if (operation === 'clear') await harness.session.clearWorkspace()
+    else harness.session.dispose()
+    expect(signal?.aborted).toBe(true)
+    paint.resolve()
+    await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    expect(harness.adapter.calls).toHaveLength(0)
+    expect(harness.session.store.models).toHaveLength(0)
+    if (operation === 'clear') {
+      expect(harness.session.store.queueItems[0]?.status).toBe('cancelled')
+      harness.session.dispose()
+    }
+  })
+
   it('allows discarding an invalid draft without applying it during undo', async () => {
     const harness = createHarness()
     const root = createModelRoot('InvalidGuard')

@@ -23,8 +23,12 @@ import {
   type EditorSession,
 } from '@/editor/createEditorSession'
 import type {
+  BatchId,
+  LoadQueueItemDto,
   ModelId,
   ObjectUuid,
+  QueueItemId,
+  ResourceBundleId,
   UserDataDraftWriteStamp,
 } from '@/types/editor'
 
@@ -32,6 +36,7 @@ function createSessionDouble(): EditorSession {
   const modelId = 'model-1' as ModelId
   const objectUuid = 'object-1' as ObjectUuid
   const store = reactive({
+    workspaceGeneration: 0,
     workspacePhase: 'ready' as const,
     queuePhase: 'idle' as const,
     models: [
@@ -156,12 +161,18 @@ describe('Editor app assembly', () => {
   let session: EditorSession
 
   beforeEach(() => {
+    vi.stubGlobal('ResizeObserver', class {
+      observe = vi.fn()
+      unobserve = vi.fn()
+      disconnect = vi.fn()
+    })
     session = createSessionDouble()
     vi.mocked(createEditorSession).mockReturnValue(session)
   })
 
   afterEach(() => {
     vi.clearAllMocks()
+    vi.unstubAllGlobals()
   })
 
   function mountApp() {
@@ -220,12 +231,60 @@ describe('Editor app assembly', () => {
       throw new Error('WebGL context unavailable')
     })
     const wrapper = mountApp()
+    session.store.queueItems = [loadingItem()]
     await wrapper.vm.$nextTick()
 
     expect(wrapper.get('.model-viewport__message--error').text()).toContain(
       '三维视口无法初始化',
     )
     expect(wrapper.find('[data-testid="drop-overlay"]').exists()).toBe(false)
+    expect(wrapper.find('.model-loading-overlay').exists()).toBe(false)
+  })
+
+  function loadingItem(overrides: Partial<LoadQueueItemDto> = {}): LoadQueueItemDto {
+    return {
+      queueItemId: 'queue-1' as QueueItemId,
+      batchId: 'batch-1' as BatchId,
+      bundleId: 'bundle-1' as ResourceBundleId,
+      mainFileName: 'building.glb', mainFileSize: 1024, format: 'glb',
+      stableOrder: 0, attempt: 1, status: 'loading', phase: 'parsing',
+      progress: null, warnings: [], error: null, ...overrides,
+    }
+  }
+
+  it('masks canvas interaction during loading while keeping append and clear reachable', async () => {
+    const wrapper = mountApp()
+    session.store.queueItems = [loadingItem()]
+    await wrapper.vm.$nextTick()
+    expect(wrapper.get('.model-loading-overlay__file').text()).toBe('building.glb')
+    expect(wrapper.get('.model-viewport').attributes('inert')).toBeDefined()
+    expect(wrapper.findComponent(ModelViewport).props('disabled')).toBe(true)
+    expect(wrapper.find('[data-testid="drop-overlay"]').exists()).toBe(false)
+    expect(wrapper.findComponent(EditorToolbar).props('availability').canAddBatch).toBe(true)
+    await wrapper.get('button[name="clear-workspace"]').trigger('click')
+    expect(session.clearWorkspace).toHaveBeenCalledOnce()
+
+    session.store.queueItems = [loadingItem({ status: 'succeeded', phase: 'finished', progress: 1 })]
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.model-loading-overlay').exists()).toBe(false)
+    expect(wrapper.get('.model-viewport').attributes('inert')).toBeUndefined()
+    expect(session.setTransformInteractionEnabled).toHaveBeenLastCalledWith(true)
+  })
+
+  it('immediately dismisses a cleared generation even while its aborted parser is settling', async () => {
+    const wrapper = mountApp()
+    session.store.queueItems = [loadingItem()]
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.model-loading-overlay').exists()).toBe(true)
+    session.store.workspaceGeneration += 1
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.model-loading-overlay').exists()).toBe(false)
+    session.store.queueItems = [loadingItem({ progress: 0.9 })]
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.model-loading-overlay').exists()).toBe(false)
+    session.store.queueItems = [loadingItem({ attempt: 2 })]
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.model-loading-overlay').exists()).toBe(true)
   })
 
   it('routes shell, toolbar, tree, queue, and inspector intentions to the session', async () => {

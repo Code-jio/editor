@@ -746,11 +746,12 @@ export class ModelLoadQueue {
       operationId: token.operationId,
       signal,
       reportPhase: (phase: LoadPhase) => {
-        if (!this.#canAcceptReport(item, token)) {
+        if (!this.#canAcceptReport(item, token) || item.phase === phase) {
           return
         }
 
         item.phase = phase
+        item.progress = null
         this.#emitItemUpdated(item)
       },
       reportProgress: (progress: number | null) => {
@@ -758,7 +759,9 @@ export class ModelLoadQueue {
           return
         }
 
-        item.progress = progress
+        item.progress = progress !== null && Number.isFinite(progress)
+          ? Math.max(0, Math.min(1, progress))
+          : null
         this.#emitItemUpdated(item)
       },
     })
