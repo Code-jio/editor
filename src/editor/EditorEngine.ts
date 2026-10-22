@@ -5,6 +5,8 @@ import type { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js'
 
 import { runCleanupActions } from '@/editor/cleanup'
 import { EditorHistory, type EditorHistoryEntry, type HistoryDirection } from '@/editor/EditorHistory'
+import { ModelVersionStore, type ModelVersion } from '@/editor/ModelVersionStore'
+import { OptimizationPreview, type OptimizationView, type OptimizationDisplay } from '@/editor/OptimizationPreview'
 import { DEFAULT_MAX_VIEWPORT_DIMENSION, viewportPixelRatio } from '@/editor/viewportResolution'
 import { installPointCloudAppearance, type PointCloudAppearanceLease } from '@/editor/pointCloudAppearance'
 import {
@@ -41,6 +43,7 @@ import type {
 } from '@/types/editor'
 import type { JsonObject } from '@/types/json'
 import { userDataCodec } from '@/utils/userDataCodec'
+import { collectModelResources } from '@/utils/modelStatistics'
 
 export type { RaycasterPort } from '@/editor/SelectionController'
 
@@ -73,6 +76,9 @@ export interface RendererPort {
   setSize(width: number, height: number): void
   setDrawingBufferSize?(width: number, height: number, pixelRatio: number): void
   render(scene: THREE.Scene, camera: THREE.Camera): void
+  setViewport?(x: number, y: number, width: number, height: number): void
+  setScissor?(x: number, y: number, width: number, height: number): void
+  setScissorTest?(enabled: boolean): void
   dispose(): void
 }
 
@@ -100,6 +106,7 @@ export interface EditorEngineOptions {
   scheduleRender?: (callback: FrameRequestCallback) => number
   cancelRender?: (id: number) => void
   diagnosticReporter?: EngineDiagnosticReporter
+  optimizationHistoryByteBudget?: number
 }
 
 function createDefaultRenderer(): RendererPort {
@@ -240,6 +247,7 @@ function copyModelSource(
     virtualPath: source.virtualPath,
     format: source.format,
     byteLength: source.byteLength,
+    ...(source.gltfExtensions === undefined ? {} : { gltfExtensions: [...source.gltfExtensions] }),
     ...(source.units === undefined ? {} : { units: { ...source.units } }),
   }
 }
@@ -309,7 +317,12 @@ export class EditorEngine {
   )
   private readonly axesHelper = new THREE.AxesHelper(AXES_SIZE)
   private readonly models = new Map<ModelId, ModelRecord>()
-  private readonly history = new EditorHistory()
+  private readonly history: EditorHistory
+  private readonly versions: ModelVersionStore
+  private optimizationPreview: { modelId: ModelId; baselineRevision: number; imported: ImportedModel; lease: ModelRecord['resourceLease']; stage: OptimizationPreview; appearance: PointCloudAppearanceLease } | undefined
+  private optimizationView: OptimizationView = 'result'
+  private optimizationDisplay: OptimizationDisplay = 'material'
+  private requestedTransformEnabled = true
   private readonly pointAppearances = new Map<ModelId, PointCloudAppearanceLease>()
   private viewportMultisampled = false
   private readonly revisionSequences = new Map<ModelId, number>()
@@ -371,6 +384,14 @@ export class EditorEngine {
       options.diagnosticReporter,
     )
     this.events = new EngineEventDispatcher(this.reportDiagnostic)
+    this.versions = new ModelVersionStore(this.resources, options.optimizationHistoryByteBudget)
+    this.history = new EditorHistory(100, entry => {
+      if (entry.kind !== 'model-version') return
+      this.safeOptimizationCleanup(() => runCleanupActions([
+        () => this.versions.release(entry.beforeVersion),
+        () => this.versions.release(entry.afterVersion),
+      ]))
+    })
     this.rendererFactory = options.rendererFactory ?? createDefaultRenderer
     this.controlsFactory = options.controlsFactory ?? createDefaultControls
     this.devicePixelRatio =
@@ -651,6 +672,7 @@ export class EditorEngine {
       this.objectModels.get(selectedUuid) === modelId
 
     runCleanupActions([
+      () => { if (this.optimizationPreview?.modelId === modelId) this.clearOptimizationPreview() },
       () => {
         if (clearSelection) {
           this.selection.setSelection(null)
@@ -823,6 +845,19 @@ export class EditorEngine {
     if (this.disposed || this.transform.isDragging()) return null
     const entry = this.history.peek(direction)
     if (entry === undefined) return null
+    if (entry.kind === 'model-version') {
+      const record = this.models.get(entry.modelId)
+      if (!record) return null
+      const version = this.versions.get(direction === 'undo' ? entry.beforeVersion : entry.afterVersion)
+      const revision = direction === 'undo' ? entry.beforeRevision : entry.afterRevision
+      const uuid = this.replaceModelVersion(entry.modelId, version, revision)
+      this.clearOptimizationPreview()
+      this.history.complete(direction)
+      this.events.emit({ type: 'model-replaced', modelId: entry.modelId, contentRevision: revision })
+      this.events.emit({ type: 'history-changed' })
+      this.requestRender()
+      return { kind: entry.kind, modelId: entry.modelId, uuid }
+    }
     const object = this.objects.get(entry.uuid)
     const record = this.models.get(entry.modelId)
     if (object === undefined || record === undefined) return null
@@ -844,6 +879,144 @@ export class EditorEngine {
     return revision
   }
 
+  /** Transfers ownership of the parsed result into an isolated render-only stage. */
+  setOptimizationPreview(modelId: ModelId, imported: ImportedModel): void {
+    this.assertActive()
+    const record = this.models.get(modelId)
+    // Even a rejected result is consumed; the caller must not dispose it again.
+    const lease = this.resources.acquire(imported.resources)
+    let stage: OptimizationPreview | undefined
+    let appearance: PointCloudAppearanceLease | undefined
+    try {
+      if (!record) throw new Error('The optimization source model no longer exists.')
+      if (imported.root === record.root || imported.root.parent !== null) throw new Error('Optimization preview must have independent object ownership.')
+      stage = new OptimizationPreview(record.root, imported.root)
+      appearance = installPointCloudAppearance(imported.root, { multisampled: this.viewportMultisampled })
+      stage.setView(this.optimizationView, this.optimizationDisplay)
+      this.clearOptimizationPreview()
+      this.scene.add(stage.layer)
+      this.optimizationPreview = { modelId, baselineRevision: record.contentRevision, imported, lease, stage, appearance }
+      this.transform.setEnabled(false)
+      this.requestRender()
+    } catch (error) {
+      this.safeOptimizationCleanup(() => runCleanupActions([() => stage?.dispose(), () => appearance?.dispose(), () => lease.release()]))
+      throw error
+    }
+  }
+
+  clearOptimizationPreview(): void {
+    const preview = this.optimizationPreview
+    this.optimizationPreview = undefined
+    if (!preview) return
+    this.safeOptimizationCleanup(() => runCleanupActions([() => preview.stage.dispose(), () => preview.appearance.dispose(), () => preview.lease.release()]))
+    this.transform.setEnabled(this.requestedTransformEnabled)
+    this.requestRender()
+  }
+
+  setOptimizationView(view: OptimizationView, display: OptimizationDisplay): void {
+    this.optimizationPreview?.stage.setView(view, display)
+    this.optimizationView = view
+    this.optimizationDisplay = display
+    this.requestRender()
+  }
+
+  applyOptimizationPreview(modelId: ModelId, expectedRevision: number): boolean {
+    const preview = this.optimizationPreview, record = this.models.get(modelId)
+    if (this.disposed || this.transform.isDragging() || !preview || preview.modelId !== modelId || !record || record.contentRevision !== expectedRevision || preview.baselineRevision !== expectedRevision) return false
+    this.validateVersionIdentities(modelId, preview.imported.root)
+    const before = this.captureModelVersion(record)
+    const after: ModelVersion = { model: preview.imported, originalTransforms: new Map(before.originalTransforms) }
+    const beforeVersion = this.versions.retain(before)
+    let afterVersion: string
+    try { afterVersion = this.versions.retain(after) } catch (error) {
+      this.safeOptimizationCleanup(() => this.versions.release(beforeVersion))
+      throw error
+    }
+    const beforeRevision = record.contentRevision
+    const afterRevision = this.nextContentRevision(modelId)
+    let uuid: ObjectUuid
+    try { uuid = this.replaceModelVersion(modelId, after, afterRevision) } catch (error) {
+      this.safeOptimizationCleanup(() => runCleanupActions([() => this.versions.release(beforeVersion), () => this.versions.release(afterVersion)]))
+      throw error
+    }
+    // Replacement acquired an active lease; disposing the preview now cannot release live resources.
+    this.clearOptimizationPreview()
+    this.history.push({ kind: 'model-version', modelId, uuid, beforeVersion, afterVersion, beforeRevision, afterRevision })
+    this.events.emit({ type: 'model-replaced', modelId, contentRevision: afterRevision })
+    this.events.emit({ type: 'history-changed' })
+    this.requestRender()
+    return true
+  }
+
+  private captureModelVersion(record: ModelRecord): ModelVersion {
+    return {
+      model: { root: record.root, animations: [...record.animations], source: copyModelSource(record.source), statistics: copyModelStatistics(record.statistics), warnings: record.warnings.map(copyWarning), resources: collectModelResources(record.root) },
+      originalTransforms: new Map([...this.originalTransforms].filter(([uuid]) => this.objectModels.get(uuid) === record.modelId)),
+    }
+  }
+
+  private validateVersionIdentities(modelId: ModelId, root: THREE.Object3D): THREE.Object3D[] {
+    const pending = [root], objects: THREE.Object3D[] = [], seen = new Set<THREE.Object3D>(), uuids = new Set<string>()
+    while (pending.length) {
+      const object = pending.pop()!, uuid = object.uuid as ObjectUuid
+      if (seen.has(object) || uuids.has(uuid)) throw new Error('Duplicate model version object identity or UUID.')
+      const owner = this.objectModels.get(uuid)
+      if (owner !== undefined && owner !== modelId) throw new Error('Model version UUID conflicts with another model.')
+      const objectOwner = this.objectOwners.get(object)
+      if (objectOwner !== undefined && objectOwner !== modelId) throw new Error('Model version object identity belongs to another model.')
+      seen.add(object); uuids.add(uuid); objects.push(object)
+      pending.push(...object.children)
+    }
+    return objects
+  }
+
+  private replaceModelVersion(modelId: ModelId, version: ModelVersion, revision: number): ObjectUuid {
+    const record = this.models.get(modelId)
+    if (!record) throw new Error('The model to replace no longer exists.')
+    const entries = this.validateVersionIdentities(modelId, version.model.root)
+    const previous = this.captureModelVersion(record), oldRoot = record.root, oldLease = record.resourceLease, oldRevision = record.contentRevision
+    const selected = this.selection.getSelection()
+    const wasSelected = selected !== null && this.objectModels.get(selected) === modelId
+    const selectedAfter = wasSelected && entries.some(object => object.uuid === selected) ? selected : version.model.root.uuid as ObjectUuid
+    const lease = this.resources.acquire(version.model.resources)
+    const previousParent = version.model.root.parent
+    const install = (snapshot: ModelVersion): void => {
+      this.removeModelObjectIndexes(modelId)
+      const pending = [snapshot.model.root]
+      while (pending.length) {
+        const object = pending.pop()!, uuid = object.uuid as ObjectUuid
+        this.objects.set(uuid, object); this.objectModels.set(uuid, modelId); this.objectOwners.set(object, modelId)
+        this.originalTransforms.set(uuid, snapshot.originalTransforms.get(uuid) ?? captureObjectTransform(object))
+        pending.push(...object.children)
+      }
+    }
+    try {
+      this.modelLayer.add(version.model.root)
+      install(version)
+      oldRoot.removeFromParent()
+      // Source and its original unit/provenance stay attached to the same model ID.
+      Object.assign(record, { root: version.model.root, animations: [...version.model.animations], statistics: copyModelStatistics(version.model.statistics), warnings: version.model.warnings.map(copyWarning), resourceLease: lease, contentRevision: revision })
+    } catch (error) {
+      this.safeOptimizationCleanup(() => runCleanupActions([
+        () => version.model.root.removeFromParent(),
+        () => previousParent?.add(version.model.root),
+        () => this.modelLayer.add(oldRoot),
+        () => install(previous),
+        () => { Object.assign(record, { root: oldRoot, animations: [...previous.model.animations], statistics: copyModelStatistics(previous.model.statistics), warnings: previous.model.warnings.map(copyWarning), resourceLease: oldLease, contentRevision: oldRevision }) },
+        () => lease.release(),
+      ]))
+      throw error
+    }
+    this.installModelAppearance(modelId, record.root)
+    if (wasSelected) this.safeOptimizationCleanup(() => { this.setSelection(null); this.setSelection(selectedAfter) })
+    this.safeOptimizationCleanup(() => oldLease.release())
+    return selectedAfter
+  }
+
+  private safeOptimizationCleanup(action: () => void): void {
+    try { action() } catch (error) { this.reportDiagnostic(error) }
+  }
+
   markExported(revisions: ReadonlyMap<ModelId, number>): void {
     for (const [modelId, snapshotRevision] of revisions) {
       const record = this.models.get(modelId)
@@ -857,6 +1030,7 @@ export class EditorEngine {
   }
 
   pick(clientX: number, clientY: number): ObjectUuid | null {
+    if (this.optimizationPreview) return this.selection.getSelection()
     if (this.transform.consumeSelectionSuppression()) {
       return this.selection.getSelection()
     }
@@ -881,10 +1055,12 @@ export class EditorEngine {
   }
 
   setTransformInteractionEnabled(enabled: boolean): void {
-    this.transform.setEnabled(enabled)
+    this.requestedTransformEnabled = enabled
+    this.transform.setEnabled(enabled && this.optimizationPreview === undefined)
   }
 
   resetSelectedTransform(): boolean {
+    if (this.optimizationPreview) return false
     return this.transform.resetSelection()
   }
 
@@ -915,7 +1091,8 @@ export class EditorEngine {
 
         this.selection.update()
         this.scene.updateMatrixWorld(true)
-        this.renderer.render(this.scene, this.camera)
+        if (this.optimizationPreview) this.optimizationPreview.stage.render(this.renderer, this.scene, this.camera, this.renderWidth, this.renderHeight, this.helperLayer)
+        else this.renderer.render(this.scene, this.camera)
       })
       if (this.renderQueued) {
         this.frameRequestId = requestId
@@ -954,7 +1131,9 @@ export class EditorEngine {
       },
       () => this.transform.dispose(),
       () => this.selection.dispose(),
+      () => this.clearOptimizationPreview(),
       () => this.clearModels(),
+      () => this.history.clear(),
       () => this.resources.dispose(),
       () => {
         controls?.removeEventListener(

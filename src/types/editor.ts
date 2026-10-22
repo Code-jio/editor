@@ -41,6 +41,7 @@ export interface ModelSource {
   format: ModelFormat
   byteLength: number
   units?: ModelUnitInfo
+  gltfExtensions?: readonly string[]
 }
 
 export interface ModelStatistics {
@@ -181,6 +182,7 @@ export type EngineEvent =
   | { type: 'transform-interaction-changed'; dragging: boolean }
   | { type: 'model-added'; modelId: ModelId }
   | { type: 'model-removed'; modelId: ModelId }
+  | { type: 'model-replaced'; modelId: ModelId; contentRevision: number }
   | { type: 'selection-rendered'; uuid: ObjectUuid | null }
   | {
       type: 'object-transformed'
@@ -240,6 +242,7 @@ export type ExportScope =
 export interface ExportRequest {
   scope: ExportScope
   token: OperationToken
+  purpose?: 'optimization'
 }
 
 export interface ExportArtifact {
