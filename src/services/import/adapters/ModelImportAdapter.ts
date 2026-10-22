@@ -11,6 +11,9 @@ export interface AdapterInput {
   item: LoadQueueItem
   attempt: ResourceAttempt
   manager: THREE.LoadingManager
+  signal?: AbortSignal
+  registerCleanup?: (cleanup: () => void) => void
+  reportProgress?: (progress: number | null) => void
 }
 
 export interface AdapterResult {

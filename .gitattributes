@@ -1,5 +1,5 @@
 * text=auto
-tests/fixtures/generated/** linguist-generated=true
+tests/fixtures/generated/** linguist-generated=true text=auto eol=lf
 *.ts text eol=lf
 *.vue text eol=lf
 *.json text eol=lf

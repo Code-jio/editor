@@ -201,6 +201,7 @@ function validExpectations(
     nodeCount: 2,
     meshCount: 1,
     triangleCount: 1,
+    pointCount: 0,
     materialCount: 1,
     textureCount: 1,
     animationCount: 0,
@@ -1364,5 +1365,59 @@ describe('ModelImportService production adapters', () => {
       Object.defineProperty(URL, 'createObjectURL', createDescriptor)
       Object.defineProperty(URL, 'revokeObjectURL', revokeDescriptor)
     }
+  })
+})
+
+describe('import plugin lifetime', () => {
+  it('forwards cancellation and waits for outstanding dependency jobs before plugin disposal', async () => {
+    const harness = createHarnessFromFiles([new File(['fixture'], 'lifetime.glb')], 'lifetime.glb')
+    const events: string[] = []
+    const controller = new AbortController()
+    const adapter: ModelImportAdapter = {
+      formats: ['glb'],
+      async parse(input) {
+        expect(input.signal).toBe(controller.signal)
+        input.registerCleanup?.(() => events.push('dispose'))
+        input.manager.itemStart('pending-texture')
+        setTimeout(() => {
+          events.push('texture-finished')
+          input.manager.itemEnd('pending-texture')
+        }, 10)
+        return { root: new THREE.Group(), animations: [], warnings: [] }
+      },
+    }
+    const result = await new ModelImportService({ adapters: [adapter] }).import(
+      harness.item, harness.attempt, { ...context([]), signal: controller.signal },
+    )
+    expect(events).toEqual(['texture-finished', 'dispose'])
+    disposeCollectedModelResources(result.resources)
+  })
+
+  it('does not start a plugin with an already aborted signal', async () => {
+    const harness = createHarnessFromFiles([new File(['fixture'], 'cancel.glb')], 'cancel.glb')
+    const parse = vi.fn()
+    const controller = new AbortController()
+    controller.abort(new Error('already cancelled'))
+    await expect(new ModelImportService({ adapters: [{ formats: ['glb'], parse }] }).import(
+      harness.item, harness.attempt, { ...context([]), signal: controller.signal },
+    )).rejects.toThrow('already cancelled')
+    expect(parse).not.toHaveBeenCalled()
+  })
+
+  it('cleans every plugin resource while retaining the parser failure', async () => {
+    const harness = createHarnessFromFiles([new File(['fixture'], 'failure.glb')], 'failure.glb')
+    const disposed = vi.fn()
+    const adapter: ModelImportAdapter = {
+      formats: ['glb'],
+      async parse(input) {
+        input.registerCleanup?.(() => { throw new Error('cleanup failed') })
+        input.registerCleanup?.(disposed)
+        throw new Error('parser failed')
+      },
+    }
+    await expect(new ModelImportService({ adapters: [adapter] }).import(
+      harness.item, harness.attempt, context([]),
+    )).rejects.toMatchObject({ technicalMessage: 'parser failed' })
+    expect(disposed).toHaveBeenCalledOnce()
   })
 })

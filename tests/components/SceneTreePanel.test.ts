@@ -216,6 +216,7 @@ describe('SceneTreePanel', () => {
           nodeCount: 12,
           meshCount: 6,
           triangleCount: 45_678,
+          pointCount: 0,
           materialCount: 4,
           textureCount: 3,
           animationCount: 0,

@@ -121,6 +121,24 @@ function createHarness(options?: { transformable?: boolean }) {
 }
 
 describe('TransformController', () => {
+  it('updates explicit placement matrices during a drag and restores them on reset', () => {
+    const harness = createHarness()
+    harness.object.updateMatrix()
+    harness.object.matrixAutoUpdate = false
+    const initialMatrix = harness.object.matrix.clone()
+    harness.controller.setSelection(harness.uuid)
+    harness.controls.dispatch('mouseDown')
+    harness.object.position.x += 5
+    harness.controls.dispatch('objectChange')
+    expect(new THREE.Vector3().setFromMatrixPosition(harness.object.matrixWorld).x).toBe(6)
+    harness.controls.dispatch('mouseUp')
+    expect(harness.commit).toHaveBeenCalledOnce()
+    harness.controller.resetSelection()
+    expect(harness.object.matrix.equals(initialMatrix)).toBe(true)
+    expect(harness.object.matrixAutoUpdate).toBe(false)
+    harness.controller.dispose()
+  })
+
   it('attaches only eligible selections and switches transform modes', () => {
     const harness = createHarness()
 

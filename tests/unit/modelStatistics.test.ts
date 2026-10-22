@@ -75,6 +75,7 @@ describe('modelStatistics', () => {
       nodeCount: 4,
       meshCount: 3,
       triangleCount: 6,
+      pointCount: 0,
       materialCount: 2,
       textureCount: 1,
       animationCount: 2,
@@ -151,6 +152,7 @@ describe('modelStatistics', () => {
       nodeCount: 4,
       meshCount: 0,
       triangleCount: 0,
+      pointCount: 3,
       materialCount: 3,
       textureCount: 1,
     })

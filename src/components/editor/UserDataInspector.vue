@@ -386,6 +386,10 @@ watch(
         </span>
       </section>
 
+      <p v-if="selection.objectType === 'Points'">
+        此处编辑整份点云的业务属性。强度、分类等逐点数据单独保存，并随 GLB 导出。
+      </p>
+
       <div
         class="mode-tabs"
         role="tablist"

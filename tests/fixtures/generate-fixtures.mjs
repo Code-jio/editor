@@ -3,6 +3,9 @@ import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { compressedFixtureDefinitions, createCompressedFixtures } from './compressed-fixtures.mjs'
+import { cadFixtureDefinitions, createCadFixtures } from './cad-fixtures.mjs'
+import { geometryFixtureDefinitions, createGeometryFixtures } from './stl-ply-fixtures.mjs'
 
 const fixtureRoot = path.dirname(fileURLToPath(import.meta.url))
 const checkerPng = Buffer.from(
@@ -11,6 +14,9 @@ const checkerPng = Buffer.from(
 )
 
 const fixtureDefinitions = [
+  ...compressedFixtureDefinitions,
+  ...cadFixtureDefinitions,
+  ...geometryFixtureDefinitions,
   {
     path: 'generated/triangle.glb',
     semantic: 'Valid binary glTF 2.0 containing one textured triangle.',
@@ -585,6 +591,9 @@ function buildArtifacts() {
   const ambiguousDependencyGltf = textBytes(jsonText(createExternalGltf('mesh.bin', false)))
 
   return new Map([
+    ...createCompressedFixtures(),
+    ...createCadFixtures(),
+    ...createGeometryFixtures(),
     ['generated/triangle.glb', createBinaryGltf()],
     ['generated/gltf/model.gltf', externalGltf],
     ['generated/gltf/mesh.bin', createTriangleBuffer()],

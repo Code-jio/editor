@@ -49,6 +49,7 @@ function createSummary(
     nodeCount?: number
     meshCount?: number
     triangleCount?: number
+    pointCount?: number
   } = {},
 ): ModelSummaryDto {
   const contentRevision = options.dirty ? 2 : 1
@@ -64,6 +65,7 @@ function createSummary(
       nodeCount: options.nodeCount ?? 1,
       meshCount: options.meshCount ?? 0,
       triangleCount: options.triangleCount ?? 0,
+      pointCount: options.pointCount ?? 0,
       materialCount: 1,
       textureCount: 2,
       animationCount: 3,
@@ -213,11 +215,13 @@ describe('editor DTO store', () => {
         nodeCount: 3,
         meshCount: 2,
         triangleCount: 12,
+        pointCount: 123,
       }),
       createSummary('model-b', {
         nodeCount: 5,
         meshCount: 4,
         triangleCount: 20,
+        pointCount: 456,
       }),
     ])
     store.setSelection(createSelection('model-a'))
@@ -229,6 +233,7 @@ describe('editor DTO store', () => {
       nodeCount: 8,
       meshCount: 6,
       triangleCount: 32,
+      pointCount: 579,
       materialCount: 2,
       textureCount: 4,
       animationCount: 6,
@@ -518,6 +523,7 @@ describe('editor DTO store', () => {
       nodeCount: 5_000,
       meshCount: 12,
       triangleCount: 25_000,
+      pointCount: 0,
       materialCount: 4,
       textureCount: 3,
       animationCount: 1,
@@ -791,6 +797,7 @@ describe('editor DTO store', () => {
         nodeCount: 2,
         meshCount: 1,
         triangleCount: 0,
+        pointCount: 0,
         materialCount: 1,
         textureCount: 1,
         animationCount: 0,

@@ -37,6 +37,7 @@ describe('ModelStatusBar', () => {
           nodeCount: 12_345,
           meshCount: 8,
           triangleCount: 500_000,
+          pointCount: 125_000,
           materialCount: 9,
           textureCount: 4,
           animationCount: 2,
@@ -51,6 +52,7 @@ describe('ModelStatusBar', () => {
     expect(wrapper.text()).toContain('1.5 MB')
     expect(wrapper.text()).toContain('12,345')
     expect(wrapper.text()).toContain('500,000')
+    expect(wrapper.text()).toContain('125,000')
     expect(wrapper.text()).toContain('本地处理 · 不上传')
 
     await wrapper.setProps({ workspacePhase: 'exporting' })

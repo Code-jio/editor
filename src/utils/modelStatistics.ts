@@ -327,6 +327,7 @@ export function analyzeModel(
   let nodeCount = 0
   let meshCount = 0
   let triangles = 0
+  let points = 0
   const pending = [root]
   collectModelResources(root, resources)
 
@@ -338,6 +339,10 @@ export function analyzeModel(
       meshCount += 1
       triangles += triangleCount(mesh.geometry)
     }
+    const pointCloud = object as THREE.Points
+    if (pointCloud.isPoints === true) {
+      points += pointCloud.geometry.getAttribute('position')?.count ?? 0
+    }
     for (let index = object.children.length - 1; index >= 0; index -= 1) {
       pending.push(object.children[index]!)
     }
@@ -347,6 +352,7 @@ export function analyzeModel(
     nodeCount,
     meshCount,
     triangleCount: triangles,
+    pointCount: points,
     materialCount: resources.materials.size,
     textureCount: resources.textures.size,
     animationCount: animations.length,

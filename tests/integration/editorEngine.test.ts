@@ -55,6 +55,7 @@ function importedModel(
       nodeCount: 1,
       meshCount: 0,
       triangleCount: 0,
+      pointCount: 0,
       materialCount: resources.materials.size,
       textureCount: resources.textures.size,
       animationCount: 0,
@@ -1131,9 +1132,9 @@ describe('EditorEngine selection', () => {
       | ReturnType<typeof vi.spyOn>
       | undefined
     helperLayer.addEventListener('childadded', (event) => {
-      const helper = event.child as THREE.BoxHelper
+      const helper = event.child as THREE.Box3Helper
       disposeGeometry = vi.spyOn(helper.geometry, 'dispose')
-      disposeMaterial = vi.spyOn(helper.material, 'dispose')
+      disposeMaterial = vi.spyOn(helper.material as THREE.LineBasicMaterial, 'dispose')
       throw addError
     })
     const renderedSelections: Array<ObjectUuid | null> = []
@@ -1189,7 +1190,7 @@ describe('EditorEngine selection', () => {
     const helperLayer = scene?.getObjectByName(EDITOR_HELPER_LAYER_NAME)
     expect(
       helperLayer?.getObjectByName('editor-selection-helper'),
-    ).toBeInstanceOf(THREE.BoxHelper)
+    ).toBeInstanceOf(THREE.Box3Helper)
     expect(root.children).toEqual([mesh])
     expect(events).toEqual([
       { type: 'selection-rendered', uuid: mesh.uuid },
@@ -1254,7 +1255,7 @@ describe('EditorEngine selection', () => {
       ?.getObjectByName(EDITOR_HELPER_LAYER_NAME)
     expect(
       helperLayer?.getObjectByName('editor-selection-helper'),
-    ).toBeInstanceOf(THREE.BoxHelper)
+    ).toBeInstanceOf(THREE.Box3Helper)
     expect(root.children).toEqual(originalChildren)
 
     engine.setSelection(null)
@@ -1299,7 +1300,10 @@ describe('EditorEngine part transforms', () => {
     const camera = new THREE.PerspectiveCamera()
     const light = new THREE.PointLight()
     const line = new THREE.Line()
-    root.add(group, mesh, skinnedMesh, bone, camera, light, line)
+    const points = new THREE.Points(new THREE.BufferGeometry().setAttribute(
+      'position', new THREE.Float32BufferAttribute([0, 0, 0, 1, 1, 1], 3),
+    ), new THREE.PointsMaterial())
+    root.add(group, mesh, skinnedMesh, bone, camera, light, line, points)
     const originalChildren = [...root.children]
     engine.registerModel(importedModel(root, 'parts.glb'))
 
@@ -1324,7 +1328,7 @@ describe('EditorEngine part transforms', () => {
       })
     }
 
-    for (const object of [group, mesh, skinnedMesh]) {
+    for (const object of [group, mesh, skinnedMesh, points]) {
       engine.setSelection(object.uuid as ObjectUuid)
       expect(transformControls.object).toBe(object)
       expect(engine.getTransformSelectionState()).toEqual({

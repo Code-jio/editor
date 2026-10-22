@@ -1,5 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+
+import { IMPORT_PLUGINS, MODEL_FILE_ACCEPT } from '@/services/import/importCapabilities'
 
 import type { OperationAvailability } from '@/stores/editorStore'
 import type { TransformMode } from '@/types/editor'
@@ -28,7 +30,38 @@ const emit = defineEmits<{
 }>()
 
 const fileInput = ref<HTMLInputElement>()
+const capabilities = ref<HTMLDetailsElement>()
+const capabilitiesSummary = ref<HTMLElement>()
 const queueLabel = computed(() => `加载队列，${props.queueCount} 项`)
+
+function dismissCapabilitiesOnPointer(event: PointerEvent): void {
+  if (
+    capabilities.value?.open
+    && !event.composedPath().includes(capabilities.value)
+  ) {
+    capabilities.value.open = false
+  }
+}
+
+function dismissCapabilitiesOnEscape(event: KeyboardEvent): void {
+  if (event.key !== 'Escape' || !capabilities.value?.open) {
+    return
+  }
+
+  capabilities.value.open = false
+  capabilitiesSummary.value?.focus()
+  event.preventDefault()
+}
+
+onMounted(() => {
+  document.addEventListener('pointerdown', dismissCapabilitiesOnPointer)
+  document.addEventListener('keydown', dismissCapabilitiesOnEscape)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', dismissCapabilitiesOnPointer)
+  document.removeEventListener('keydown', dismissCapabilitiesOnEscape)
+})
 
 function openFilePicker(): void {
   if (!props.availability.canAddBatch) {
@@ -76,7 +109,7 @@ function handleFiles(event: Event): void {
           class="editor-toolbar__file-input"
           type="file"
           multiple
-          accept=".glb,.gltf,.fbx,.obj,.bin,.mtl,.png,.jpg,.jpeg,.webp,.ktx2"
+          :accept="MODEL_FILE_ACCEPT"
           aria-label="选择模型及依赖文件"
           :disabled="!availability.canAddBatch"
           @change="handleFiles"
@@ -90,6 +123,31 @@ function handleFiles(event: Event): void {
         >
           加载模型
         </button>
+        <details
+          ref="capabilities"
+          class="import-capabilities"
+        >
+          <summary ref="capabilitiesSummary">
+            格式支持
+          </summary>
+          <div
+            class="import-capabilities__panel"
+            role="region"
+            aria-label="模型格式与插件支持"
+          >
+            <strong>内置导入插件</strong>
+            <dl>
+              <template
+                v-for="plugin in IMPORT_PLUGINS"
+                :key="plugin.id"
+              >
+                <dt>{{ plugin.label }}</dt>
+                <dd>{{ plugin.detail }}</dd>
+              </template>
+            </dl>
+            <p>导出统一为 GLB。压缩几何与纹理解码后导出，文件可能增大。GIS / 3D Tiles 暂未支持。</p>
+          </div>
+        </details>
         <button
           name="toggle-queue"
           type="button"
@@ -282,3 +340,11 @@ function handleFiles(event: Event): void {
     </nav>
   </header>
 </template>
+
+<style scoped>
+.import-capabilities { position: relative; }
+.import-capabilities summary { padding: 8px; cursor: pointer; }
+.import-capabilities__panel { position: absolute; z-index: 40; top: 100%; left: 0; width: min(420px, calc(100vw - 32px)); max-height: 70vh; overflow: auto; padding: 16px; border: 1px solid #365063; background: #0d151b; color: #d9e7ef; }
+.import-capabilities__panel dt { margin-top: 12px; font-weight: 600; }
+.import-capabilities__panel dd { margin: 4px 0; }
+</style>

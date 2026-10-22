@@ -107,6 +107,7 @@ const EMPTY_STATISTICS: Readonly<ModelStatistics> = Object.freeze({
   nodeCount: 0,
   meshCount: 0,
   triangleCount: 0,
+  pointCount: 0,
   materialCount: 0,
   textureCount: 0,
   animationCount: 0,
@@ -160,6 +161,7 @@ function aggregateStatistics(
     aggregate.nodeCount += model.statistics.nodeCount
     aggregate.meshCount += model.statistics.meshCount
     aggregate.triangleCount += model.statistics.triangleCount
+    aggregate.pointCount += model.statistics.pointCount
     aggregate.materialCount += model.statistics.materialCount
     aggregate.textureCount += model.statistics.textureCount
     aggregate.animationCount += model.statistics.animationCount

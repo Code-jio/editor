@@ -1,13 +1,19 @@
 import * as THREE from 'three'
+import type { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js'
 
+import { runCleanupActions } from '@/editor/cleanup'
 import { disposeCollectedModelResources } from '@/editor/ResourceRegistry'
+import { CadImportAdapter } from '@/services/import/adapters/CadImportAdapter'
 import { FbxImportAdapter } from '@/services/import/adapters/FbxImportAdapter'
+import { GeometryImportAdapter } from '@/services/import/adapters/GeometryImportAdapter'
 import { GltfImportAdapter } from '@/services/import/adapters/GltfImportAdapter'
+import { IfcImportAdapter } from '@/services/import/adapters/IfcImportAdapter'
 import {
   resolveAdapterUrl,
   type ModelImportAdapter,
 } from '@/services/import/adapters/ModelImportAdapter'
 import { ObjImportAdapter } from '@/services/import/adapters/ObjImportAdapter'
+import { OperationCancelled } from '@/services/import/ModelLoadQueue'
 import {
   toModelImportError,
   unsupportedFormatError,
@@ -29,6 +35,7 @@ import {
 } from '@/utils/modelStatistics'
 
 export interface ImportContext {
+  readonly signal?: AbortSignal
   workspaceGeneration: number
   operationId: string
   reportPhase(phase: LoadPhase): void
@@ -36,6 +43,7 @@ export interface ImportContext {
 }
 
 export interface ModelImportServiceOptions {
+  readonly configureKtx2Loader?: (loader: KTX2Loader) => void
   readonly adapters?: readonly ModelImportAdapter[]
   readonly loadingManagerFactory?: () => THREE.LoadingManager
   readonly loadingActivity?: LoadingActivityOptions
@@ -294,9 +302,12 @@ export class ModelImportService {
 
   constructor(options: ModelImportServiceOptions = {}) {
     this.#adapters = options.adapters ?? [
-      new GltfImportAdapter(),
+      new GltfImportAdapter({ configureKtx2Loader: options.configureKtx2Loader }),
       new FbxImportAdapter(),
       new ObjImportAdapter(),
+      new GeometryImportAdapter(),
+      new CadImportAdapter(),
+      new IfcImportAdapter(),
     ]
     this.#loadingManagerFactory =
       options.loadingManagerFactory ?? (() => new THREE.LoadingManager())
@@ -310,6 +321,7 @@ export class ModelImportService {
     attempt: ResourceAttempt,
     context: ImportContext,
   ): Promise<ImportedModel> {
+    context.signal?.throwIfAborted()
     if (item.mainFile.extension.toLowerCase() !== item.format) {
       throw unsupportedFormatError(item)
     }
@@ -350,8 +362,14 @@ export class ModelImportService {
       | ReturnType<typeof createCollectedModelResources>
       | undefined
     let parseError: unknown
+    const adapterCleanup: (() => void)[] = []
     try {
-      parsed = await adapter.parse({ item, attempt, manager })
+      parsed = await adapter.parse({
+        item, attempt, manager,
+        signal: context.signal,
+        registerCleanup: (cleanup) => adapterCleanup.push(cleanup),
+        reportProgress: context.reportProgress,
+      })
     } catch (error: unknown) {
       parseError = error
     }
@@ -384,6 +402,17 @@ export class ModelImportService {
         loadingError = error
       }
       const primaryError = parseError ?? blockingResolutionError() ?? loadingError
+      // Texture jobs may outlive parse rejection. Dispose decoder workers only
+      // after loading has settled (or timed out), including failed imports.
+      try {
+        runCleanupActions(adapterCleanup, 'Import plugin cleanup failed.')
+      } catch (cleanupError) {
+        throw primaryError === undefined ? cleanupError : new AggregateError(
+          [primaryError, cleanupError], 'Import and plugin cleanup both failed.',
+          { cause: primaryError },
+        )
+      }
+      context.signal?.throwIfAborted()
       if (loadingError !== undefined) {
         throw primaryError
       }
@@ -433,7 +462,7 @@ export class ModelImportService {
           cleanupErrors.push(cleanupError)
         }
       }
-      const importError = toModelImportError(item, error)
+      const importError = error instanceof OperationCancelled ? error : toModelImportError(item, error)
       if (cleanupErrors.length > 0) {
         throw new AggregateError(
           [importError, ...cleanupErrors],

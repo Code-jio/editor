@@ -45,6 +45,7 @@ function modelView(
       nodeCount: 1,
       meshCount: 0,
       triangleCount: 0,
+      pointCount: 0,
       materialCount: 0,
       textureCount: 0,
       animationCount: options.animations?.length ?? 0,

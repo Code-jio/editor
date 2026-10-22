@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { MODEL_FILE_ACCEPT } from '@/services/import/importCapabilities'
+
 const props = withDefaults(
   defineProps<{
     active: boolean
@@ -46,7 +48,7 @@ function handleFiles(event: Event): void {
       <strong>
         {{ active ? '释放文件以追加到加载队列' : '拖入模型与依赖文件' }}
       </strong>
-      <span>支持 GLB、glTF、FBX、OBJ；同批次文件将共同解析依赖</span>
+      <span>支持 GLB、glTF、FBX、OBJ、STL、PLY、STEP、IGES、IFC；同批次文件共同解析依赖</span>
       <label
         v-if="!active && !hasModels"
         class="model-drop-overlay__picker"
@@ -56,7 +58,7 @@ function handleFiles(event: Event): void {
         <input
           type="file"
           multiple
-          accept=".glb,.gltf,.fbx,.obj,.bin,.mtl,.png,.jpg,.jpeg,.webp,.ktx2"
+          :accept="MODEL_FILE_ACCEPT"
           :disabled="disabled"
           @change="handleFiles"
         >

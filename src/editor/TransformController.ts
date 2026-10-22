@@ -134,6 +134,13 @@ export class TransformController {
   }
 
   private readonly handleObjectChange = (): void => {
+    // Imported IFC placements keep an explicit matrix. TransformControls edits
+    // TRS fields, so synchronize that matrix before rendering or exporting.
+    const object = this.resolveSelectedObject()
+    if (object !== undefined) {
+      object.updateMatrix()
+      object.updateWorldMatrix(false, true)
+    }
     this.options.requestRender()
   }
 

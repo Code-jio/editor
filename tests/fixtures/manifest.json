@@ -4,6 +4,90 @@
   "provenance": "Repository-authored with no third-party assets; intended for this project's internal test use.",
   "fixtures": [
     {
+      "path": "generated/compressed/draco.glb",
+      "sha256": "fd08e7330fba62a14e05fde8bb64857fdb7797243f97146879dba04e4f73a930",
+      "size": 1640,
+      "semantic": "Owned textured triangle requiring KHR_draco_mesh_compression; includes editable extras."
+    },
+    {
+      "path": "generated/compressed/meshopt.glb",
+      "sha256": "b19e60690f42cc71bae9d70ecf2da01355a08e12624504b3f40366c389a577cc",
+      "size": 2348,
+      "semantic": "Owned textured triangle requiring EXT_meshopt_compression; includes editable extras."
+    },
+    {
+      "path": "generated/compressed/meshopt-khr.glb",
+      "sha256": "17b6fb6ecf3a47fc9c1d86a55a08ec32ecd5edb558da5d3af32a784b3a430958",
+      "size": 2352,
+      "semantic": "Owned textured triangle requiring KHR_meshopt_compression with a compatible Meshopt v0 stream; includes editable extras."
+    },
+    {
+      "path": "generated/compressed/ktx2.glb",
+      "sha256": "c205846b5f7595acbf4bda73a8e582c9468bf1dac729f241e46f4b20a996251a",
+      "size": 1892,
+      "semantic": "Owned textured triangle requiring KHR_texture_basisu; includes editable extras."
+    },
+    {
+      "path": "generated/compressed/checker.ktx2",
+      "sha256": "93647fe009270083c8c9ce9b168b8d84b4444d595e5049367ec8f7bccc76a681",
+      "size": 272,
+      "semantic": "Owned 8 by 8 red/green UASTC sRGB checker; one mip level, exact RGBA32 decode."
+    },
+    {
+      "path": "generated/cad/assembly.step",
+      "sha256": "fdccdba293b94053f255f34743f8dfcade9c38220ccf9d3d67a2e83033518a08",
+      "size": 3999,
+      "semantic": "Original AP203 assembly containing a named 2000 by 1000 by 500 mm faceted block translated by (1000, 2000, 3000) mm."
+    },
+    {
+      "path": "generated/cad/surface.iges",
+      "sha256": "31157079acda11ec680c0b155158491cb61f38b74faa4827fd227f9623a31e05",
+      "size": 810,
+      "semantic": "Original IGES 5.3 polynomial B-spline surface spanning 2000 by 1000 mm in the XY plane."
+    },
+    {
+      "path": "generated/cad/wall.ifc",
+      "sha256": "6299fd69a32f45e543dadf0ea5c5b3de7d14ac66a601a8e5e2fe61084077a52b",
+      "size": 2472,
+      "semantic": "Original IFC4 wall #42 with millimetre units, translated placement, fixed GUIDs, and Chinese string, length and boolean property values."
+    },
+    {
+      "path": "generated/geometry/triangle-ascii.stl",
+      "sha256": "129f6847b2a7bf04140558a5ee16e8df3088e573880fe8ea66f3913dec9de2c9",
+      "size": 113,
+      "semantic": "Owned ASCII STL triangle with bounds (0,0,0) to (2,1,0)."
+    },
+    {
+      "path": "generated/geometry/triangle-binary.stl",
+      "sha256": "37f9949af681c075ef68e3a0de6c9b67e3ad438f757b3d73b3c9b2fdfc6c832d",
+      "size": 134,
+      "semantic": "Owned binary STL triangle with Magics RGBA color (255,0,0,128)."
+    },
+    {
+      "path": "generated/geometry/quad-ascii.ply",
+      "sha256": "135b2912e6f28a3e3a32be30930be6dd47384302e0b5b71f1ab82f4e00247d68",
+      "size": 330,
+      "semantic": "Owned ASCII PLY quad with RGB vertex colors."
+    },
+    {
+      "path": "generated/geometry/quad-binary.ply",
+      "sha256": "c26561b94c392ad0a7884e982d4b2d838c8b947ce72c06f44bccadc8988e7f08",
+      "size": 352,
+      "semantic": "Owned little-endian binary PLY quad with RGB vertex colors."
+    },
+    {
+      "path": "generated/geometry/points-ascii.ply",
+      "sha256": "e6f87db31d3f018cfff727e6b2c99fc52a60745305088807f4c716c91fd66278",
+      "size": 248,
+      "semantic": "Owned three-point ASCII PLY with RGB colors and no faces."
+    },
+    {
+      "path": "generated/geometry/points-binary.ply",
+      "sha256": "6db44261708b80ec4f9551845dc2722244cfabf29438455ec84a3a3e1449d4e5",
+      "size": 263,
+      "semantic": "Owned big-endian binary PLY with RGB colors and no faces."
+    },
+    {
       "path": "generated/triangle.glb",
       "sha256": "8f9b9d6e21701222fea96c6520454799058cea3873ec508bf014ceeb01004132",
       "size": 1308,

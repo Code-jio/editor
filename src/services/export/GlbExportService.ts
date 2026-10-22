@@ -2,6 +2,8 @@ import * as THREE from 'three'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 import type { GLTFExporterOptions } from 'three/addons/exporters/GLTFExporter.js'
 
+import { ExportTextureReadback } from './ExportTextureReadback'
+import { runCleanupActions } from '@/editor/cleanup'
 import {
   createExportModelSnapshot,
   runExportPreflight,
@@ -19,6 +21,7 @@ import type {
 import { userDataCodec } from '@/utils/userDataCodec'
 
 interface GlbExporterPort {
+  setTextureUtils?: GLTFExporter['setTextureUtils']
   parseAsync(
     input: THREE.Object3D | THREE.Object3D[],
     options?: GLTFExporterOptions,
@@ -317,9 +320,14 @@ export class GlbExportService implements GlbExportServiceContract {
       throw new ExportGenerationError(error)
     }
     const animations = animationsForExport(models)
-    const exporter = this.exporterFactory()
-    let result: ArrayBuffer | { [key: string]: unknown }
+    const textureReadback = new ExportTextureReadback()
+    let result: ArrayBuffer | { [key: string]: unknown } | undefined
+    let exporter: GlbExporterPort | undefined
+    let generationFailed = false
+    let generationError: unknown
     try {
+      exporter = this.exporterFactory()
+      exporter.setTextureUtils?.(textureReadback)
       result = await exporter.parseAsync([...temporaryScene.children], {
         binary: true,
         onlyVisible: false,
@@ -327,7 +335,24 @@ export class GlbExportService implements GlbExportServiceContract {
         includeCustomExtensions: false,
       })
     } catch (error: unknown) {
-      throw new ExportGenerationError(error)
+      generationFailed = true
+      generationError = error
+    }
+    // Release textures on success and failure, preserving the generation error
+    // if cleanup itself fails. Each cleanup action is attempted independently.
+    try {
+      runCleanupActions([
+        () => textureReadback.dispose(),
+        () => { exporter?.setTextureUtils?.(null) },
+      ])
+    } catch (cleanupError: unknown) {
+      generationError = generationFailed
+        ? new AggregateError([generationError, cleanupError], 'GLB generation and texture cleanup failed.')
+        : cleanupError
+      generationFailed = true
+    }
+    if (generationFailed) {
+      throw new ExportGenerationError(generationError)
     }
     this.assertTokenCurrent(request.token)
 

@@ -689,6 +689,8 @@ describe('ModelLoadQueue', () => {
 
     queue.clearForWorkspaceReset(7)
 
+    expect(active.context.signal?.aborted).toBe(true)
+
     expect(queue.getSnapshot()).toHaveLength(1)
     expect(queue.getSnapshot()[0]).toMatchObject({
       queueItemId: active.item.queueItemId,
@@ -789,6 +791,8 @@ describe('ModelLoadQueue', () => {
 
     queue.dispose()
     queue.dispose()
+
+    expect(active.context.signal?.aborted).toBe(true)
 
     active.gate.reject(new Error('late after dispose'))
     await active.finished
@@ -1360,4 +1364,54 @@ describe('ModelLoadQueue', () => {
       expect(registry.get(bundle.bundleId)).toBeUndefined()
     },
   )
+})
+
+describe('import cancellation signals', () => {
+  it('terminates active work on reset and gives the next import a fresh signal', async () => {
+    const { registry, createBundle } = createRegistryHarness()
+    const signals: AbortSignal[] = []
+    const executor: LoadQueueExecutor = async (_item, _attempt, context) => {
+      const signal = context.signal!
+      signals.push(signal)
+      if (signals.length === 1) {
+        await new Promise<void>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        })
+      }
+    }
+    const queue = createQueue(registry, executor)
+    queue.appendBatch(createBundle(['active.step']))
+    expect(signals).toHaveLength(1)
+    const idle = waitForIdle(queue)
+    queue.clearForWorkspaceReset(1)
+    await idle
+    expect(queue.getSnapshot()[0]?.status).toBe('cancelled')
+    const secondIdle = waitForIdle(queue)
+    queue.appendBatch(createBundle(['next.ifc']))
+    await secondIdle
+    expect(signals).toHaveLength(2)
+    expect(signals[0]?.aborted).toBe(true)
+    expect(signals[1]?.aborted).toBe(false)
+    expect(queue.getSnapshot().at(-1)?.status).toBe('succeeded')
+    queue.dispose()
+  })
+
+  it('does not start a parser when a synchronous loading listener resets the workspace', async () => {
+    const { registry, createBundle } = createRegistryHarness()
+    const executor = vi.fn<LoadQueueExecutor>().mockResolvedValue(undefined)
+    const queue = createQueue(registry, executor)
+    let reset = false
+    queue.subscribe((event) => {
+      if (!reset && event.type === 'item-updated' && queue.getSnapshot()[0]?.status === 'loading') {
+        reset = true
+        queue.clearForWorkspaceReset(1)
+      }
+    })
+    const idle = waitForIdle(queue)
+    queue.appendBatch(createBundle(['cancel.iges']))
+    await idle
+    expect(executor).not.toHaveBeenCalled()
+    expect(queue.getSnapshot()[0]?.status).toBe('cancelled')
+    queue.dispose()
+  })
 })

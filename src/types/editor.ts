@@ -1,5 +1,6 @@
 import type * as THREE from 'three'
 
+import type { ModelFormat } from '@/services/import/importCapabilities'
 import type { EditorError } from './errors'
 
 export type Brand<T, Name extends string> = T & { readonly __brand: Name }
@@ -36,7 +37,7 @@ export interface ModelSource {
   batchId: BatchId
   fileName: string
   virtualPath: string
-  format: 'glb' | 'gltf' | 'fbx' | 'obj'
+  format: ModelFormat
   byteLength: number
 }
 
@@ -44,6 +45,7 @@ export interface ModelStatistics {
   nodeCount: number
   meshCount: number
   triangleCount: number
+  pointCount: number
   materialCount: number
   textureCount: number
   animationCount: number

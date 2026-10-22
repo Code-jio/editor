@@ -5,7 +5,7 @@
 
 ## 功能
 
-- 一次拖入一个或多个 GLB、glTF、FBX、OBJ 主模型及其本地依赖；
+- 一次拖入 GLB、glTF、FBX、OBJ、STL、PLY、STEP/STP、IGES/IGS、IFC 主模型及其本地依赖；
 - 多模型按可见队列严格串行加载，单项失败不阻断后续模型；
 - 以模型根分组的完整对象树，展示对象类型、来源、统计和 `userData` 数量；
 - 场景树与 Three.js 视口双向选择；
@@ -64,17 +64,6 @@ pnpm preview
 4. 使用 Form 或 JSON 编辑 `userData`，然后点击 Apply；
 5. 使用“导出选中”或“导出全部”生成 GLB。
 
-如果队列提示缺少本地依赖，展开该任务即可看到当前缺少的资源路径。
-点击“补齐依赖并重试”，选择缺少的 `.bin`、`.mtl` 或纹理文件（可多选）。
-不用重新选择主模型，已经成功加载的模型和编辑草稿会保留；如果下一次仍发现
-缺失文件，可以继续补齐，先前补入的文件会保留到任务结束。
-
-补充文件仅供当前失败任务使用，不会自动匹配到同批或其他批次的模型。
-仍按相对路径优先、唯一文件名回退来解析；同名文件无法唯一匹配时会报错。
-同一路径（包括仅大小写不同）已存在或一次选择中重复时，整次补充都会拒绝，
-不会覆盖已有文件。若误选了内容损坏但路径正确的文件，或仍有路径歧义，请移除
-该失败任务，再将正确主模型及依赖一起加载。远程资源链接仍会被阻止。
-
 ### 撤销和重做
 
 使用工具栏按钮，或 `Ctrl/Cmd+Z` 撤销、`Ctrl+Y` / `Ctrl/Cmd+Shift+Z`
@@ -85,6 +74,58 @@ pnpm preview
 会丢弃重做分支；撤销／重做到最近导出状态时，未导出标记会同步恢复。
 移除模型会清除其历史，清空场景或关闭页面会清除全部历史。
 导入、删除模型和跨页面恢复目前不属于撤销范围。
+
+### 模型格式与内置插件
+
+“格式支持”菜单展示当前可用能力。导入按现有适配器接口分工，重型解析器按需
+加载，所有文件和 WASM 转换均在本机浏览器处理。远程模型依赖继续阻止加载；
+解码器由应用自身提供，无需连接第三方 CDN。
+
+| 格式 / 扩展 | 当前支持与边界 |
+| --- | --- |
+| GLB / glTF 2.0 | 场景、网格、材质、动画、JSON `extras`，外部资源需一起选择 |
+| Draco | `KHR_draco_mesh_compression`，本地 WASM 解码 |
+| Meshopt | `EXT_meshopt_compression` 和 `KHR_meshopt_compression` |
+| KTX2 / Basis | `KHR_texture_basisu`，依据实际 WebGL 能力转码；预乘 alpha 纹理明确拒绝 |
+| FBX | Three.js FBXLoader 支持的场景、网格、材质和动画；贴图需一起选择 |
+| OBJ / MTL | 网格与材质库；缺失依赖可补齐后重试 |
+| STL | ASCII / 二进制三角网格，支持解码器提供的顶点颜色；文件不声明单位时保持原坐标 |
+| PLY | ASCII / 大小端二进制、顶点颜色；有面为网格，无面为点云。面支持三角形和四边形，其他多边形明确拒绝 |
+| STEP / STP、IGES / IGS | OpenCascade 曲面网格化，统一为米，保留解析器返回的层级、名称及面颜色 |
+| IFC | Web-IFC 网格化，统一为米并转换轴向，保留构件 ID、可用属性集、单位与空间层级 |
+
+Three.js 内置 glTF 材质、纹理、灯光及实例扩展的完整接受列表位于
+[`gltfCapabilities.ts`](src/services/import/adapters/gltfCapabilities.ts)。未知必需扩展会
+明确报错；未知可选扩展会提示可能丢失效果。接受扩展不表示能够逐字重写原始
+glTF 文档，也不保证保留任意自定义扩展。
+
+所有导出统一为 GLB：Draco / Meshopt 几何导出为未压缩网格，KTX2 纹理解码为
+PNG，文件可能增大。GPU 无法完成纹理解码时会报错，不会用缺失贴图的文件
+代替成功结果。点云的点大小等显示参数不属于 glTF 保真范围。
+
+glTF 异步读取与解码默认设有 60 秒上限；清空时会取消当前请求、终止解码
+Worker，并释放资源。失败、取消或 Worker 崩溃后，后续导入仍可继续。
+解码资源和附带许可见 [本地解码器说明](docs/decoder-assets.md)。
+
+CAD/BIM 导入保留的是网格和已提取的元数据，不提供 B-Rep、参数化建模、PMI
+或原格式回写。IFC2X3、IFC4、IFC4X3 取决于底层解析器对具体实体的支持；
+当前自制回归样本覆盖 IFC4。清空场景会终止正在运行的 CAD/BIM Worker；单次
+解析设有 120 秒超时。大型工业模型仍受浏览器内存和 GPU 能力限制。
+详细属性范围、单位转换与第三方说明见 [CAD/BIM 导入说明](docs/cad-import.md)。
+
+
+3MF、Collada、USD、E57、RCP 等尚未接入；GIS、3D Tiles 与坐标重投影留到后续。
+
+如果队列提示缺少本地依赖，展开该任务即可看到当前缺少的资源路径。
+点击“补齐依赖并重试”，选择缺少的 `.bin`、`.mtl` 或纹理文件（可多选）。
+不用重新选择主模型，已经成功加载的模型和编辑草稿会保留；如果下一次仍发现
+缺失文件，可以继续补齐，先前补入的文件会保留到任务结束。
+
+补充文件仅供当前失败任务使用，不会自动匹配到同批或其他批次的模型。
+仍按相对路径优先、唯一文件名回退来解析；同名文件无法唯一匹配时会报错。
+同一路径（包括仅大小写不同）已存在或一次选择中重复时，整次补充都会拒绝，
+不会覆盖已有文件。若误选了内容损坏但路径正确的文件，或仍有路径歧义，请移除
+该失败任务，再将正确主模型及依赖一起加载。远程资源链接仍会被阻止。
 
 导出由 Three.js `GLTFExporter.parseAsync()` 完成。应用修改时，编辑器把规范化
 后的 JSON 对象写回目标 `Object3D.userData`；GLTFExporter 会将这些值写入 glTF
@@ -103,6 +144,14 @@ pnpm test
 pnpm test:coverage
 pnpm test:e2e
 pnpm build
+```
+
+验证已启动的生产子路径预览（例如另一个终端在 4174 端口运行 preview）：
+
+```powershell
+$env:PLAYWRIGHT_BASE_URL = 'http://127.0.0.1:4174/editor/'
+pnpm exec playwright test tests/e2e/modelFormats.spec.ts --project=chromium --output=test-results/production-import
+Remove-Item Env:PLAYWRIGHT_BASE_URL
 ```
 
 确定性测试模型位于 `tests/fixtures/generated/`，由

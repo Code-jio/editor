@@ -31,6 +31,7 @@ export interface SelectionControllerOptions {
 
 const HELPER_LAYER = 1
 const SELECTION_HELPER_NAME = 'editor-selection-helper'
+const POINT_PICK_RADIUS_PX = 5
 
 function isRaycastTarget(object: THREE.Object3D): boolean {
   return (
@@ -55,9 +56,62 @@ function collectRaycastTargets(
   return targets
 }
 
+function pickNativeTargets(
+  raycaster: THREE.Raycaster,
+  camera: THREE.Camera,
+  targets: readonly THREE.Object3D[],
+  coordinates: THREE.Vector2,
+  width: number,
+  height: number,
+): RaycastHit | undefined {
+  const surfaceHit = raycaster.intersectObjects(
+    targets.filter((object) => !(object instanceof THREE.Points)), false,
+  )[0]
+  let nearest: RaycastHit | undefined = surfaceHit
+  let nearestDistance = surfaceHit?.distance ?? Infinity
+  const viewProjection = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
+  const localToClip = new THREE.Matrix4()
+  const clip = new THREE.Vector4()
+  const worldPoint = new THREE.Vector3()
+
+  for (const object of targets) {
+    if (!(object instanceof THREE.Points) || !object.layers.test(raycaster.layers)) continue
+    const geometry = object.geometry
+    const position = geometry.getAttribute('position')
+    if (position === undefined) continue
+    const index = geometry.getIndex()
+    const start = Math.max(0, geometry.drawRange.start)
+    const end = Math.min(index?.count ?? position.count, geometry.drawRange.start + geometry.drawRange.count)
+    localToClip.multiplyMatrices(viewProjection, object.matrixWorld)
+
+    // A world-unit threshold changes apparent hit size with zoom and scene
+    // scale. Project points directly so sparse clouds have a consistent CSS
+    // pixel target, including non-uniform scaling in ancestor transforms.
+    for (let entry = start; entry < end; entry += 1) {
+      const vertex = index?.getX(entry) ?? entry
+      const x = position.getX(vertex)
+      const y = position.getY(vertex)
+      const z = position.getZ(vertex)
+      clip.set(x, y, z, 1).applyMatrix4(localToClip)
+      if (clip.w <= 0 || clip.z < -clip.w || clip.z > clip.w) continue
+      const dx = (clip.x / clip.w - coordinates.x) * width / 2
+      const dy = (clip.y / clip.w - coordinates.y) * height / 2
+      const pixelDistanceSquared = dx * dx + dy * dy
+      if (!Number.isFinite(pixelDistanceSquared) || pixelDistanceSquared > POINT_PICK_RADIUS_PX ** 2) continue
+      worldPoint.set(x, y, z).applyMatrix4(object.matrixWorld).sub(raycaster.ray.origin)
+      const distance = worldPoint.dot(raycaster.ray.direction)
+      if (distance < raycaster.near || distance > raycaster.far || distance >= nearestDistance) continue
+      nearest = { object }
+      nearestDistance = distance
+    }
+  }
+  return nearest
+}
+
 export class SelectionController {
   private readonly raycaster: RaycasterPort
-  private helper: THREE.BoxHelper | undefined
+  private helper: THREE.Box3Helper | undefined
+  private helperObject: THREE.Object3D | undefined
   private selectedUuid: ObjectUuid | null = null
   private disposed = false
 
@@ -86,10 +140,10 @@ export class SelectionController {
       -((clientY - rect.top) / rect.height) * 2 + 1,
     )
     this.raycaster.setFromCamera(coordinates, this.options.camera)
-    const intersection = this.raycaster.intersectObjects(
-      collectRaycastTargets(roots),
-      false,
-    )[0]
+    const targets = collectRaycastTargets(roots)
+    const intersection = this.raycaster instanceof THREE.Raycaster
+      ? pickNativeTargets(this.raycaster, this.options.camera, targets, coordinates, rect.width, rect.height)
+      : this.raycaster.intersectObjects(targets, false)[0]
 
     return intersection === undefined
       ? null
@@ -113,10 +167,14 @@ export class SelectionController {
 
     if (object !== undefined) {
       try {
-        const helper = new THREE.BoxHelper(object, 0x35c9ff)
+        // Keep helper vertices near the origin: world-space Float32 vertices
+        // lose small extents around large point-cloud coordinate offsets.
+        const helper = new THREE.Box3Helper(new THREE.Box3(), 0x35c9ff)
         helper.name = SELECTION_HELPER_NAME
         helper.layers.set(HELPER_LAYER)
         this.helper = helper
+        this.helperObject = object
+        this.update()
         this.options.helperLayer.add(helper)
       } catch (error: unknown) {
         firstError ??= error
@@ -145,7 +203,16 @@ export class SelectionController {
   }
 
   update(): void {
-    this.helper?.update()
+    const helper = this.helper
+    const object = this.helperObject
+    if (helper === undefined || object === undefined) {
+      return
+    }
+
+    object.updateWorldMatrix(true, false)
+    helper.box.setFromObject(object)
+    // Box3Helper keeps unit geometry even when its box is empty.
+    helper.visible = !helper.box.isEmpty()
   }
 
   dispose(): void {
@@ -164,10 +231,12 @@ export class SelectionController {
     }
 
     this.helper = undefined
+    this.helperObject = undefined
+    const materials = Array.isArray(helper.material) ? helper.material : [helper.material]
     runCleanupActions([
       () => helper.removeFromParent(),
       () => helper.geometry.dispose(),
-      () => helper.material.dispose(),
+      ...materials.map((material) => () => material.dispose()),
     ])
   }
 }

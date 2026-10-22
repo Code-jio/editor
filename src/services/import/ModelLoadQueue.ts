@@ -1,3 +1,4 @@
+import { toModelFormat } from '@/services/import/importCapabilities'
 import type {
   ResourceAttempt,
   ResourceBundle,
@@ -10,7 +11,6 @@ import type {
   LoadPhase,
   LoadQueueItem,
   ModelId,
-  ModelSource,
   ObjectUuid,
   OperationToken,
   QueueEvent,
@@ -21,6 +21,7 @@ import type { EditorError } from '@/types/errors'
 const MAX_QUEUE_ITEM_ID_ATTEMPTS = 100
 
 export interface ImportContext extends OperationToken {
+  readonly signal?: AbortSignal
   reportPhase(phase: LoadPhase): void
   reportProgress(progress: number | null): void
 }
@@ -74,22 +75,6 @@ export class OperationCancelled extends Error {
 
 function createQueueItemId(): QueueItemId {
   return `queue-${globalThis.crypto.randomUUID()}` as QueueItemId
-}
-
-function toModelFormat(
-  extension: string,
-): ModelSource['format'] | undefined {
-  const normalizedExtension = extension.toLowerCase()
-
-  switch (normalizedExtension) {
-    case 'glb':
-    case 'gltf':
-    case 'fbx':
-    case 'obj':
-      return normalizedExtension
-    default:
-      return undefined
-  }
 }
 
 function copyFileDescriptor(
@@ -299,6 +284,7 @@ export class ModelLoadQueue {
   #workspaceGeneration: number
   #nextStableOrder = 0
   #activeItem: InternalQueueItem | null = null
+  #activeAbortController: AbortController | null = null
   #pumpPromise: Promise<void> | null = null
   #disposed = false
 
@@ -498,6 +484,7 @@ export class ModelLoadQueue {
     if (activeItem !== null) {
       activeItem.cancelRequested = true
       activeItem.error = null
+      this.#activeAbortController?.abort(new OperationCancelled())
     }
 
     for (const item of this.#items) {
@@ -570,6 +557,7 @@ export class ModelLoadQueue {
     if (activeItem !== null) {
       activeItem.cancelRequested = true
       activeItem.error = null
+      this.#activeAbortController?.abort(new OperationCancelled())
     }
 
     for (const item of this.#items) {
@@ -640,6 +628,8 @@ export class ModelLoadQueue {
       }
 
       this.#activeItem = item
+      const controller = new AbortController()
+      this.#activeAbortController = controller
       item.status = 'loading'
       item.phase = 'reading'
       item.progress = null
@@ -648,7 +638,11 @@ export class ModelLoadQueue {
       item.activeOperationId = `${item.queueItemId}:${item.attempt}`
       this.#emitItemUpdated(item)
 
-      await this.#execute(item)
+      await this.#execute(item, controller.signal)
+
+      if (this.#activeAbortController === controller) {
+        this.#activeAbortController = null
+      }
 
       if (this.#activeItem === item) {
         this.#activeItem = null
@@ -656,7 +650,7 @@ export class ModelLoadQueue {
     }
   }
 
-  async #execute(item: InternalQueueItem): Promise<void> {
+  async #execute(item: InternalQueueItem, signal: AbortSignal): Promise<void> {
     const operationId = item.activeOperationId
     const token: OperationToken = {
       workspaceGeneration: this.#workspaceGeneration,
@@ -668,6 +662,7 @@ export class ModelLoadQueue {
     let failure: unknown
 
     try {
+      signal.throwIfAborted()
       const bundle = this.#registry.get(item.bundleId)
       if (bundle === undefined) {
         throw new Error(
@@ -676,7 +671,7 @@ export class ModelLoadQueue {
       }
 
       attempt = bundle.createAttempt(item.mainFile)
-      const context = this.#createImportContext(item, token)
+      const context = this.#createImportContext(item, token, signal)
       await this.#executor(
         copyQueueItem(item) as LoadQueueItem,
         attempt,
@@ -744,10 +739,12 @@ export class ModelLoadQueue {
   #createImportContext(
     item: InternalQueueItem,
     token: OperationToken,
+    signal: AbortSignal,
   ): ImportContext {
     return Object.freeze({
       workspaceGeneration: token.workspaceGeneration,
       operationId: token.operationId,
+      signal,
       reportPhase: (phase: LoadPhase) => {
         if (!this.#canAcceptReport(item, token)) {
           return

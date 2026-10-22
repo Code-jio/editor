@@ -103,6 +103,10 @@ function formatBytes(bytes: number): string {
         <dd>{{ formatNumber(statistics.triangleCount) }}</dd>
       </div>
       <div>
+        <dt>点</dt>
+        <dd>{{ formatNumber(statistics.pointCount) }}</dd>
+      </div>
+      <div>
         <dt>材质</dt>
         <dd>{{ formatNumber(statistics.materialCount) }}</dd>
       </div>

@@ -180,6 +180,7 @@ function copyStatistics(model: ModelView): ModelSummaryDto['statistics'] {
     nodeCount: model.statistics.nodeCount,
     meshCount: model.statistics.meshCount,
     triangleCount: model.statistics.triangleCount,
+    pointCount: model.statistics.pointCount,
     materialCount: model.statistics.materialCount,
     textureCount: model.statistics.textureCount,
     animationCount: model.statistics.animationCount,
@@ -474,12 +475,15 @@ export function createEditorSession(
     options.beforeUnload ?? defaultBeforeUnloadPort()
   const registry = new ResourceBundleRegistry(options.registryOptions)
   constructionCleanup.push(() => registry.dispose())
-  const importService = new ModelImportService(options.importOptions)
   const engine = new EditorEngine({
     ...options.engineOptions,
     diagnosticReporter: reportDiagnostic,
   })
   constructionCleanup.push(() => engine.dispose())
+  const importService = new ModelImportService({
+    configureKtx2Loader: (loader) => engine.configureKtx2Loader(loader),
+    ...options.importOptions,
+  })
   const operationIdFactory =
     options.operationIdFactory ?? (() => crypto.randomUUID())
 

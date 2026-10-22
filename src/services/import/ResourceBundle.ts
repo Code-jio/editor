@@ -1,3 +1,4 @@
+import { IMPORT_PLUGINS } from '@/services/import/importCapabilities'
 import type {
   BatchId,
   EditorWarning,
@@ -14,7 +15,7 @@ import {
   resolveCanonicalVirtualPath,
 } from '@/utils/filePaths'
 
-const SUPPORTED_MAIN_EXTENSIONS = new Set(['glb', 'gltf', 'fbx', 'obj'])
+const SUPPORTED_MAIN_EXTENSIONS = new Set<string>(IMPORT_PLUGINS.flatMap((plugin) => [...plugin.formats]))
 const MAX_RESOURCE_FILE_ID_ATTEMPTS = 100
 
 type ResourceResolutionErrorCode = Extract<

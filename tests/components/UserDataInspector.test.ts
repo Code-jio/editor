@@ -39,6 +39,7 @@ function modelSummary(): ModelSummaryDto {
       nodeCount: 1,
       meshCount: 1,
       triangleCount: 12,
+      pointCount: 0,
       materialCount: 1,
       textureCount: 0,
       animationCount: 0,

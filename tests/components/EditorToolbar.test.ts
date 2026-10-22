@@ -27,6 +27,44 @@ function availability(
 }
 
 describe('EditorToolbar', () => {
+  it('dismisses format support with Escape or outside pointer input while preserving focus intent', async () => {
+    const wrapper = mount(EditorToolbar, {
+      attachTo: document.body,
+      props: {
+        availability: availability(), modelCount: 1,
+        queueCount: 0, queueTrayOpen: false, transformMode: 'translate',
+      },
+    })
+    const outsideButton = document.createElement('button')
+    document.body.append(outsideButton)
+
+    try {
+      const details = wrapper.get<HTMLDetailsElement>('.import-capabilities')
+      const summary = wrapper.get<HTMLElement>('.import-capabilities summary')
+
+      summary.element.click()
+      expect(details.element.open).toBe(true)
+      await wrapper.get('.import-capabilities__panel').trigger('pointerdown')
+      expect(details.element.open).toBe(true)
+
+      outsideButton.focus()
+      document.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Escape', bubbles: true,
+      }))
+      expect(details.element.open).toBe(false)
+      expect(document.activeElement).toBe(summary.element)
+
+      summary.element.click()
+      outsideButton.focus()
+      outsideButton.dispatchEvent(new Event('pointerdown', { bubbles: true }))
+      expect(details.element.open).toBe(false)
+      expect(document.activeElement).toBe(outsideButton)
+    } finally {
+      wrapper.unmount()
+      outsideButton.remove()
+    }
+  })
+
   it('exposes accessible undo and redo controls with availability', async () => {
     const wrapper = mount(EditorToolbar, { props: {
       availability: availability({ canRedo: false }), modelCount: 1,

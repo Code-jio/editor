@@ -1,6 +1,7 @@
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { TransformControls } from 'three/addons/controls/TransformControls.js'
+import type { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js'
 
 import { runCleanupActions } from '@/editor/cleanup'
 import { EditorHistory, type EditorHistoryEntry, type HistoryDirection } from '@/editor/EditorHistory'
@@ -239,6 +240,7 @@ function copyModelStatistics(
     nodeCount: statistics.nodeCount,
     meshCount: statistics.meshCount,
     triangleCount: statistics.triangleCount,
+    pointCount: statistics.pointCount,
     materialCount: statistics.materialCount,
     textureCount: statistics.textureCount,
     animationCount: statistics.animationCount,
@@ -456,6 +458,13 @@ export class EditorEngine {
     container.append(this.renderer.domElement)
     this.resize(container.clientWidth, container.clientHeight)
     this.requestRender()
+  }
+
+  configureKtx2Loader(loader: KTX2Loader): void {
+    if (!(this.renderer instanceof THREE.WebGLRenderer) || this.disposed) {
+      throw new Error('KTX2 textures require an active WebGL viewport.')
+    }
+    loader.detectSupport(this.renderer)
   }
 
   resize(width: number, height: number): void {
@@ -1023,7 +1032,7 @@ export class EditorEngine {
       modelId === undefined ? undefined : this.models.get(modelId)
     if (
       record === undefined
-      || object === record.root
+      || (object === record.root && !(object instanceof THREE.Points))
       || object instanceof THREE.Bone
       || object instanceof THREE.Camera
       || object instanceof THREE.Light
@@ -1034,6 +1043,7 @@ export class EditorEngine {
       object instanceof THREE.Group
       || object instanceof THREE.Mesh
       || object instanceof THREE.SkinnedMesh
+      || object instanceof THREE.Points
     )
   }
 

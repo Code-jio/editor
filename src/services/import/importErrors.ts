@@ -1,4 +1,5 @@
 import { ResourceResolutionError } from '@/services/import/ResourceBundle'
+import { MODEL_FORMAT_LABEL } from '@/services/import/importCapabilities'
 import type { LoadQueueItem } from '@/types/editor'
 import type {
   EditorError,
@@ -7,7 +8,7 @@ import type {
 
 const USER_MESSAGES: Record<EditorErrorCode, string> = {
   NO_SUPPORTED_MAIN_FILE:
-    'No supported GLB, glTF, FBX, or OBJ main file was found.',
+    `未找到支持的模型主文件，请选择 ${MODEL_FORMAT_LABEL}。`,
   UNSUPPORTED_FORMAT: 'This model format is not supported.',
   MISSING_DEPENDENCY: 'A required local model dependency is missing.',
   AMBIGUOUS_DEPENDENCY:

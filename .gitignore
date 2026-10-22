@@ -5,6 +5,7 @@ coverage/
 playwright-report/
 test-results/
 .vitest/
+.vitest-attachments/
 .worktrees/
 *.log
 .DS_Store

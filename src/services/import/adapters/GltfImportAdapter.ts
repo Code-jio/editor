@@ -1,6 +1,12 @@
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 
 import { MainFileReadError } from '@/services/import/importErrors'
+import { inspectGltfExtensions } from './gltfCapabilities'
+import { configureGltfDecoders, type GltfDecoderOptions } from './gltfDecoders'
+import { GltfCancellation } from './gltfCancellation'
+import { disposeCollectedModelResources } from '@/editor/ResourceRegistry'
+import { collectModelResources, createCollectedModelResources } from '@/utils/modelStatistics'
+import { runCleanupActions } from '@/editor/cleanup'
 import {
   beginLoaderObjectUrlProvenance,
   type AdapterInput,
@@ -93,25 +99,24 @@ function glbJson(buffer: ArrayBuffer): unknown {
   throw new SyntaxError('The GLB does not contain a JSON chunk.')
 }
 
-function declaredResourceUris(
-  data: string | ArrayBuffer,
-): ReadonlySet<string> {
-  return collectDeclaredUris(
-    typeof data === 'string' ? parseJsonText(data) : glbJson(data),
-  )
-}
-
 async function withLoaderObjectUrlProvenance<T>(
   input: AdapterInput,
   declaredUris: ReadonlySet<string>,
   action: () => Promise<T>,
+  scope: GltfCancellation,
 ): Promise<T> {
   const previousCapture = provenanceCaptureTail
   let releaseCapture!: () => void
   provenanceCaptureTail = new Promise<void>((resolve) => {
     releaseCapture = resolve
   })
-  await previousCapture
+  try {
+    await scope.run(previousCapture)
+  } catch (error) {
+    // Preserve ordering for another import already waiting behind this one.
+    void previousCapture.then(releaseCapture)
+    throw error
+  }
 
   let originalCreateObjectUrl:
     | typeof URL.createObjectURL
@@ -240,19 +245,46 @@ async function readMain(
 export class GltfImportAdapter implements ModelImportAdapter {
   readonly formats = ['glb', 'gltf'] as const
 
-  async parse(input: AdapterInput): Promise<AdapterResult> {
-    const data = await readMain(input)
-    const declaredUris = declaredResourceUris(data)
-    const gltf = await withLoaderObjectUrlProvenance(
-      input,
-      declaredUris,
-      () => new GLTFLoader(input.manager).parseAsync(data, ''),
-    )
+  constructor(private readonly options: GltfDecoderOptions = {}) {}
 
-    return {
-      root: gltf.scene,
-      animations: [...gltf.animations],
-      warnings: [],
+  async parse(input: AdapterInput): Promise<AdapterResult> {
+    const timeout = this.options.parseTimeoutMs
+    const scope = new GltfCancellation(input.signal,
+      timeout !== undefined && Number.isFinite(timeout) && timeout > 0 ? timeout : 60_000)
+    const ownedCleanups: (() => void)[] = []
+    const registerCleanup = input.registerCleanup ?? ((action: () => void) => ownedCleanups.push(action))
+    registerCleanup(() => scope.dispose())
+    scope.onAbort(() => input.manager.abort())
+    try {
+      scope.signal.throwIfAborted()
+      const data = await scope.run(readMain(input))
+      const json = typeof data === 'string' ? parseJsonText(data) : glbJson(data)
+      const declaredUris = collectDeclaredUris(json)
+      const capabilities = inspectGltfExtensions(json, input.item)
+      const loader = new GLTFLoader(input.manager)
+      await scope.run(configureGltfDecoders(loader, capabilities.used, input, this.options, registerCleanup, scope).catch((error: unknown) => {
+        // Initialization may fetch the JS wrapper and WASM in parallel. If one
+        // fails, cancel its sibling before the scope's deadline is disposed.
+        scope.cancel(error)
+        throw error
+      }))
+      const gltf = await withLoaderObjectUrlProvenance(
+        input,
+        declaredUris,
+        () => scope.run(loader.parseAsync(data, ''), (late) => {
+          const resources = createCollectedModelResources()
+          for (const scene of late.scenes) collectModelResources(scene, resources)
+          disposeCollectedModelResources(resources)
+        }),
+        scope,
+      )
+      return {
+        root: gltf.scene,
+        animations: [...gltf.animations],
+        warnings: capabilities.warnings,
+      }
+    } finally {
+      runCleanupActions(ownedCleanups.reverse())
     }
   }
 }
