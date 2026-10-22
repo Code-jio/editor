@@ -4,6 +4,7 @@ import {
   onBeforeUnmount,
   onMounted,
   ref,
+  watch,
 } from 'vue'
 
 import '@/styles/editor.css'
@@ -14,7 +15,7 @@ import type { FeedbackMessage } from '@/types/editor'
 import ModelDropOverlay from './ModelDropOverlay.vue'
 
 type Sidebar = 'tree' | 'inspector'
-type Resizer = 'left' | 'right'
+type Resizer = 'left' | 'right' | 'compact'
 
 const LEFT_MIN = 240
 const LEFT_MAX = 460
@@ -24,6 +25,8 @@ const RIGHT_MAX = 560
 const RIGHT_DEFAULT = 380
 const COMPACT_WIDTH = 1024
 const MINIMUM_WIDTH = 800
+const VIEWPORT_MIN = 320
+const RESIZER_WIDTH = 8
 
 const props = withDefaults(
   defineProps<{
@@ -57,6 +60,8 @@ const measuredViewportWidth = ref(
   typeof window === 'undefined' ? 1280 : window.innerWidth,
 )
 const activeSidebar = ref<Sidebar>('tree')
+const compactPanelWidth = ref<number>()
+const resizing = ref<Resizer>()
 const dragDepth = ref(0)
 const dragActive = computed(
   () => dragDepth.value > 0 && props.canAddBatch,
@@ -70,9 +75,41 @@ const compact = computed(
 const tooNarrow = computed(
   () => effectiveViewportWidth.value < MINIMUM_WIDTH,
 )
+const desktopWidths = computed(() => {
+  const left = clamp(props.layout.leftPanelWidth, LEFT_MIN, LEFT_MAX)
+  const right = clamp(props.layout.rightPanelWidth, RIGHT_MIN, RIGHT_MAX)
+  const budget = Math.max(LEFT_MIN + RIGHT_MIN, effectiveViewportWidth.value - VIEWPORT_MIN - RESIZER_WIDTH * 2)
+  if (left + right <= budget) return { left, right }
+  // Shrink the displayed widths proportionally, keeping the user's wide-window
+  // preferences intact until they explicitly resize a panel again.
+  const extra = left + right - LEFT_MIN - RIGHT_MIN
+  const ratio = (budget - LEFT_MIN - RIGHT_MIN) / extra
+  const fittedLeft = Math.floor(LEFT_MIN + (left - LEFT_MIN) * ratio)
+  return { left: fittedLeft, right: budget - fittedLeft }
+})
+const compactMinimum = computed(() => activeSidebar.value === 'tree' ? LEFT_MIN : RIGHT_MIN)
+const compactMaximum = computed(() => Math.max(compactMinimum.value, Math.min(
+  activeSidebar.value === 'tree' ? LEFT_MAX : RIGHT_MAX,
+  effectiveViewportWidth.value - VIEWPORT_MIN - RESIZER_WIDTH,
+)))
+const compactDefault = computed(() => clamp(
+  Math.round(effectiveViewportWidth.value * 0.38), compactMinimum.value, compactMaximum.value,
+))
+const displayedCompactWidth = computed(() => clamp(
+  compactPanelWidth.value ?? compactDefault.value, compactMinimum.value, compactMaximum.value,
+))
+const leftMaximum = computed(() => Math.min(LEFT_MAX, Math.max(
+  LEFT_MIN, effectiveViewportWidth.value - VIEWPORT_MIN - RESIZER_WIDTH * 2 - desktopWidths.value.right,
+)))
+const rightMaximum = computed(() => Math.min(RIGHT_MAX, Math.max(
+  RIGHT_MIN, effectiveViewportWidth.value - VIEWPORT_MIN - RESIZER_WIDTH * 2 - desktopWidths.value.left,
+)))
 const shellStyle = computed(() => ({
-  '--left-panel-width': `${props.layout.leftPanelWidth}px`,
-  '--right-panel-width': `${props.layout.rightPanelWidth}px`,
+  '--left-panel-width': `${desktopWidths.value.left}px`,
+  '--right-panel-width': `${desktopWidths.value.right}px`,
+  '--compact-panel-width': `${displayedCompactWidth.value}px`,
+  '--panel-resizer-width': `${RESIZER_WIDTH}px`,
+  '--viewport-min-width': `${VIEWPORT_MIN}px`,
 }))
 
 let activePointerCleanup: (() => void) | undefined
@@ -82,6 +119,7 @@ function clamp(value: number, minimum: number, maximum: number): number {
 }
 
 function updateWindowWidth(): void {
+  activePointerCleanup?.()
   measuredViewportWidth.value = window.innerWidth
 }
 
@@ -94,99 +132,94 @@ function emitLayout(
   })
 }
 
-function resizeByKeyboard(
-  side: Resizer,
-  event: KeyboardEvent,
-): void {
-  const step = event.shiftKey ? 40 : 10
-  let delta: number
+function panelRange(side: Resizer): { width: number; minimum: number; maximum: number } {
+  if (side === 'compact') return {
+    width: displayedCompactWidth.value, minimum: compactMinimum.value, maximum: compactMaximum.value,
+  }
+  return side === 'left'
+    ? { width: desktopWidths.value.left, minimum: LEFT_MIN, maximum: leftMaximum.value }
+    : { width: desktopWidths.value.right, minimum: RIGHT_MIN, maximum: rightMaximum.value }
+}
 
-  if (event.key === 'ArrowLeft') {
-    delta = side === 'left' ? -step : step
-  } else if (event.key === 'ArrowRight') {
-    delta = side === 'left' ? step : -step
-  } else if (event.key === 'Home') {
-    emitLayout({
-      [side === 'left' ? 'leftPanelWidth' : 'rightPanelWidth']:
-        side === 'left' ? LEFT_MIN : RIGHT_MIN,
-    })
-    event.preventDefault()
-    return
-  } else if (event.key === 'End') {
-    emitLayout({
-      [side === 'left' ? 'leftPanelWidth' : 'rightPanelWidth']:
-        side === 'left' ? LEFT_MAX : RIGHT_MAX,
-    })
-    event.preventDefault()
-    return
-  } else {
+function setPanelWidth(side: Resizer, width: number): void {
+  const { minimum, maximum } = panelRange(side)
+  const next = Math.round(clamp(width, minimum, maximum))
+  if (side === 'compact') {
+    compactPanelWidth.value = next
     return
   }
-
-  const current =
-    side === 'left'
-      ? props.layout.leftPanelWidth
-      : props.layout.rightPanelWidth
-  const next =
-    side === 'left'
-      ? clamp(current + delta, LEFT_MIN, LEFT_MAX)
-      : clamp(current + delta, RIGHT_MIN, RIGHT_MAX)
-
   emitLayout({
-    [side === 'left' ? 'leftPanelWidth' : 'rightPanelWidth']: next,
+    leftPanelWidth: side === 'left' ? next : desktopWidths.value.left,
+    rightPanelWidth: side === 'right' ? next : desktopWidths.value.right,
   })
+}
+
+function resizeByKeyboard(side: Resizer, event: KeyboardEvent): void {
+  const { width, minimum, maximum } = panelRange(side)
+  const step = (event.shiftKey ? 40 : 10) * (side === 'right' ? -1 : 1)
+  if (event.key === 'ArrowLeft') setPanelWidth(side, width - step)
+  else if (event.key === 'ArrowRight') setPanelWidth(side, width + step)
+  else if (event.key === 'Home') setPanelWidth(side, minimum)
+  else if (event.key === 'End') setPanelWidth(side, maximum)
+  else return
   event.preventDefault()
+  event.stopPropagation()
 }
 
 function resetPanelWidth(side: Resizer): void {
-  emitLayout(
-    side === 'left'
-      ? { leftPanelWidth: LEFT_DEFAULT }
-      : { rightPanelWidth: RIGHT_DEFAULT },
-  )
+  setPanelWidth(side, side === 'compact' ? compactDefault.value : side === 'left' ? LEFT_DEFAULT : RIGHT_DEFAULT)
 }
 
 function beginPointerResize(
   side: Resizer,
   event: PointerEvent,
 ): void {
-  if (event.button !== 0) {
+  if (event.button !== 0 || event.isPrimary === false) {
     return
   }
 
   activePointerCleanup?.()
 
   const startX = event.clientX
-  const startWidth =
-    side === 'left'
-      ? props.layout.leftPanelWidth
-      : props.layout.rightPanelWidth
+  const startWidth = panelRange(side).width
+  const target = event.currentTarget as HTMLElement
+  const pointerId = event.pointerId
+  resizing.value = side
+  target.focus({ preventScroll: true })
 
   const handleMove = (moveEvent: PointerEvent): void => {
+    if (moveEvent.pointerId !== pointerId) return
     const rawDelta = moveEvent.clientX - startX
-    const next =
-      side === 'left'
-        ? clamp(startWidth + rawDelta, LEFT_MIN, LEFT_MAX)
-        : clamp(startWidth - rawDelta, RIGHT_MIN, RIGHT_MAX)
-
-    emitLayout({
-      [side === 'left' ? 'leftPanelWidth' : 'rightPanelWidth']: next,
-    })
+    setPanelWidth(side, startWidth + rawDelta * (side === 'right' ? -1 : 1))
+    moveEvent.preventDefault()
   }
 
   const finish = (): void => {
     window.removeEventListener('pointermove', handleMove)
-    window.removeEventListener('pointerup', finish)
-    window.removeEventListener('pointercancel', finish)
+    window.removeEventListener('pointerup', finishPointer)
+    window.removeEventListener('pointercancel', finishPointer)
+    window.removeEventListener('blur', finish)
+    target.removeEventListener('lostpointercapture', finishPointer)
+    if (target.hasPointerCapture?.(pointerId)) target.releasePointerCapture(pointerId)
+    resizing.value = undefined
     activePointerCleanup = undefined
   }
+  const finishPointer = (finishEvent: PointerEvent): void => {
+    if (finishEvent.pointerId === pointerId) finish()
+  }
 
-  window.addEventListener('pointermove', handleMove)
-  window.addEventListener('pointerup', finish)
-  window.addEventListener('pointercancel', finish)
+  target.setPointerCapture?.(pointerId)
+  window.addEventListener('pointermove', handleMove, { passive: false })
+  window.addEventListener('pointerup', finishPointer)
+  window.addEventListener('pointercancel', finishPointer)
+  window.addEventListener('blur', finish)
+  target.addEventListener('lostpointercapture', finishPointer)
   activePointerCleanup = finish
   event.preventDefault()
+  event.stopPropagation()
 }
+
+watch([effectiveViewportWidth, activeSidebar], () => activePointerCleanup?.(), { flush: 'sync' })
 
 function hasFilePayload(event: DragEvent): boolean {
   const types = event.dataTransfer?.types
@@ -250,6 +283,7 @@ onBeforeUnmount(() => {
       'editor-shell--compact': compact,
       'editor-shell--too-narrow': tooNarrow,
       'editor-shell--queue-open': layout.queueTrayOpen,
+      'editor-shell--resizing': resizing !== undefined,
     }"
     :style="shellStyle"
     @dragenter.prevent="handleDragEnter"
@@ -326,6 +360,7 @@ onBeforeUnmount(() => {
     >
       <aside
         v-if="!compact || activeSidebar === 'tree'"
+        id="editor-scene-tree-panel"
         class="editor-shell__panel editor-shell__panel--left"
         aria-label="场景树面板"
       >
@@ -335,16 +370,39 @@ onBeforeUnmount(() => {
       <div
         v-if="!compact"
         class="editor-shell__resizer"
+        :class="{ 'is-resizing': resizing === 'left' }"
         role="separator"
         tabindex="0"
         aria-label="调整场景树宽度"
+        aria-controls="editor-scene-tree-panel"
+        title="拖动调整宽度，双击恢复默认"
         aria-orientation="vertical"
         :aria-valuemin="LEFT_MIN"
-        :aria-valuemax="LEFT_MAX"
-        :aria-valuenow="layout.leftPanelWidth"
+        :aria-valuemax="leftMaximum"
+        :aria-valuenow="desktopWidths.left"
+        :aria-valuetext="`${desktopWidths.left} 像素`"
         @keydown="resizeByKeyboard('left', $event)"
         @pointerdown="beginPointerResize('left', $event)"
         @dblclick="resetPanelWidth('left')"
+      />
+
+      <div
+        v-else
+        class="editor-shell__resizer editor-shell__resizer--compact"
+        :class="{ 'is-resizing': resizing === 'compact' }"
+        role="separator"
+        tabindex="0"
+        :aria-label="activeSidebar === 'tree' ? '调整场景树宽度' : '调整 userData 面板宽度'"
+        :aria-controls="activeSidebar === 'tree' ? 'editor-scene-tree-panel' : 'editor-inspector-panel'"
+        aria-orientation="vertical"
+        title="拖动调整宽度，双击恢复默认"
+        :aria-valuemin="compactMinimum"
+        :aria-valuemax="compactMaximum"
+        :aria-valuenow="displayedCompactWidth"
+        :aria-valuetext="`${displayedCompactWidth} 像素`"
+        @keydown="resizeByKeyboard('compact', $event)"
+        @pointerdown="beginPointerResize('compact', $event)"
+        @dblclick="resetPanelWidth('compact')"
       />
 
       <main
@@ -364,13 +422,17 @@ onBeforeUnmount(() => {
       <div
         v-if="!compact"
         class="editor-shell__resizer"
+        :class="{ 'is-resizing': resizing === 'right' }"
         role="separator"
         tabindex="0"
         aria-label="调整 userData 面板宽度"
+        aria-controls="editor-inspector-panel"
+        title="拖动调整宽度，双击恢复默认"
         aria-orientation="vertical"
         :aria-valuemin="RIGHT_MIN"
-        :aria-valuemax="RIGHT_MAX"
-        :aria-valuenow="layout.rightPanelWidth"
+        :aria-valuemax="rightMaximum"
+        :aria-valuenow="desktopWidths.right"
+        :aria-valuetext="`${desktopWidths.right} 像素`"
         @keydown="resizeByKeyboard('right', $event)"
         @pointerdown="beginPointerResize('right', $event)"
         @dblclick="resetPanelWidth('right')"
@@ -378,6 +440,7 @@ onBeforeUnmount(() => {
 
       <aside
         v-if="!compact || activeSidebar === 'inspector'"
+        id="editor-inspector-panel"
         class="editor-shell__panel editor-shell__panel--right"
         aria-label="userData 检查器"
       >

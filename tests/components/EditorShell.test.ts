@@ -1,8 +1,10 @@
-import { mount } from '@vue/test-utils'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import EditorShell from '@/components/editor/EditorShell.vue'
 import type { EditorLayoutState } from '@/stores/editorStore'
+
+enableAutoUnmount(afterEach)
 
 const layout: EditorLayoutState = {
   leftPanelWidth: 300,
@@ -271,5 +273,83 @@ describe('EditorShell', () => {
     })
 
     expect(wrapper.emitted('add-files')).toBeUndefined()
+  })
+
+  it('fits both panels to narrow desktops without forgetting the wide-window preferences', async () => {
+    const wrapper = mount(EditorShell, {
+      props: {
+        layout: { ...layout, leftPanelWidth: 460, rightPanelWidth: 560 },
+        viewportWidth: 1440,
+        canAddBatch: true,
+        hasModels: true,
+      },
+    })
+    const left = wrapper.get('[aria-label="调整场景树宽度"]')
+    const right = wrapper.get('[aria-label="调整 userData 面板宽度"]')
+    await wrapper.setProps({ viewportWidth: 1024 })
+    const leftWidth = Number(left.attributes('aria-valuenow'))
+    const rightWidth = Number(right.attributes('aria-valuenow'))
+    expect(leftWidth).toBeGreaterThanOrEqual(240)
+    expect(rightWidth).toBeGreaterThanOrEqual(320)
+    expect(1024 - leftWidth - rightWidth - 16).toBe(320)
+    expect(wrapper.emitted('update:layout')).toBeUndefined()
+    await left.trigger('keydown', { key: 'End' })
+    expect(wrapper.emitted('update:layout')?.at(-1)).toEqual([
+      { ...layout, leftPanelWidth: leftWidth, rightPanelWidth: rightWidth },
+    ])
+    await wrapper.setProps({ viewportWidth: 1440 })
+    expect(left.attributes('aria-valuenow')).toBe('460')
+    expect(right.attributes('aria-valuenow')).toBe('560')
+  })
+
+  it('resizes the compact inspector from its right edge and keeps desktop preferences separate', async () => {
+    const wrapper = mount(EditorShell, {
+      props: { layout, viewportWidth: 800, canAddBatch: true, hasModels: true },
+    })
+    await wrapper.get('button[name="show-inspector"]').trigger('click')
+    const edge = wrapper.get('[aria-label="调整 userData 面板宽度"]')
+    expect(edge.attributes('aria-valuemin')).toBe('320')
+    expect(edge.attributes('aria-valuemax')).toBe('472')
+    await edge.trigger('keydown', { key: 'End' })
+    expect(edge.attributes('aria-valuenow')).toBe('472')
+    await edge.trigger('keydown', { key: 'ArrowLeft', shiftKey: true })
+    expect(edge.attributes('aria-valuenow')).toBe('432')
+    await edge.trigger('keydown', { key: 'Home' })
+    await edge.trigger('keydown', { key: 'ArrowLeft' })
+    expect(edge.attributes('aria-valuenow')).toBe('320')
+    await edge.trigger('dblclick')
+    expect(edge.attributes('aria-valuenow')).toBe('320')
+    expect(wrapper.emitted('update:layout')).toBeUndefined()
+    await wrapper.setProps({ viewportWidth: 1440 })
+    expect(wrapper.get('[aria-label="调整场景树宽度"]').attributes('aria-valuenow')).toBe('300')
+    expect(wrapper.get('[aria-label="调整 userData 面板宽度"]').attributes('aria-valuenow')).toBe('380')
+  })
+
+  it('ignores other pointers and releases resizing on cancellation, blur and layout changes', async () => {
+    const wrapper = mount(EditorShell, {
+      props: { layout, viewportWidth: 1440, canAddBatch: true, hasModels: true },
+    })
+    const target = wrapper.get('[aria-label="调整场景树宽度"]').element
+    const dispatchPointer = (element: EventTarget, type: string, pointerId: number, clientX: number): void => {
+      const event = new MouseEvent(type, { bubbles: true, button: 0, clientX })
+      Object.defineProperty(event, 'pointerId', { value: pointerId })
+      element.dispatchEvent(event)
+    }
+    dispatchPointer(target, 'pointerdown', 1, 300)
+    dispatchPointer(window, 'pointermove', 2, 400)
+    dispatchPointer(window, 'pointerup', 2, 400)
+    expect(wrapper.emitted('update:layout')).toBeUndefined()
+    dispatchPointer(window, 'pointermove', 1, 350)
+    expect(wrapper.emitted('update:layout')).toHaveLength(1)
+    for (const finish of ['pointercancel', 'blur', 'viewport'] as const) {
+      if (finish === 'pointercancel') dispatchPointer(window, 'pointercancel', 1, 350)
+      else if (finish === 'blur') window.dispatchEvent(new Event('blur'))
+      else await wrapper.setProps({ viewportWidth: 1024 })
+      await wrapper.vm.$nextTick()
+      expect(wrapper.classes()).not.toContain('editor-shell--resizing')
+      dispatchPointer(window, 'pointermove', 1, 440)
+      expect(wrapper.emitted('update:layout')).toHaveLength(1)
+      if (finish !== 'viewport') dispatchPointer(target, 'pointerdown', 1, 300)
+    }
   })
 })
