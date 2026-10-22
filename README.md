@@ -5,11 +5,12 @@
 
 ## 功能
 
-- 一次拖入 GLB、glTF、FBX、OBJ、STL、PLY、STEP/STP、IGES/IGS、IFC 主模型及其本地依赖；
+- 一次拖入 GLB、glTF、FBX、OBJ、STL、PLY、PCD、XYZ、PTS、LAS/LAZ、STEP/STP、IGES/IGS、IFC 主模型及其本地依赖；
 - 多模型按可见队列严格串行加载，单项失败不阻断后续模型；
 - 以模型根分组的完整对象树，展示对象类型、来源、统计和 `userData` 数量；
 - 场景树与 Three.js 视口双向选择；
 - 表单和完整 JSON 两种 `userData` 编辑模式；
+- 使用 `<完整模型文件名>.userdata.json` 配套文件接入业务属性；点云逐点属性独立保留；
 - 未应用草稿、非法输入和未导出修改保护；
 - 已应用元数据及平移、旋转、缩放、重置的撤销／重做；
 - 导出选中模型或全部模型为 GLB；
@@ -91,6 +92,9 @@ pnpm preview
 | OBJ / MTL | 网格与材质库；缺失依赖可补齐后重试 |
 | STL | ASCII / 二进制三角网格，支持解码器提供的顶点颜色；文件不声明单位时保持原坐标 |
 | PLY | ASCII / 大小端二进制、顶点颜色；有面为网格，无面为点云。面支持三角形和四边形，其他多边形明确拒绝 |
+| PCD | 0.7 ASCII / binary / LZF binary_compressed；颜色、法线、强度及支持的自定义字段 |
+| XYZ / PTS | XYZ、XYZRGB；PTS 额外支持带强度的 XYZI / XYZIRGB，并校验声明点数 |
+| LAS / LAZ | LAS 1.0–1.4 格式 0–10；LAZ 格式 0–3、6–8，本地 WASM 解码；坐标、颜色、分类、强度、逐点 user-data 等 |
 | STEP / STP、IGES / IGS | OpenCascade 曲面网格化，统一为米，保留解析器返回的层级、名称及面颜色 |
 | IFC | Web-IFC 网格化，统一为米并转换轴向，保留构件 ID、可用属性集、单位与空间层级 |
 
@@ -113,6 +117,10 @@ CAD/BIM 导入保留的是网格和已提取的元数据，不提供 B-Rep、参
 解析设有 120 秒超时。大型工业模型仍受浏览器内存和 GPU 能力限制。
 详细属性范围、单位转换与第三方说明见 [CAD/BIM 导入说明](docs/cad-import.md)。
 
+PCD、XYZ、PTS、LAS/LAZ 单文件上限为 200 万点、256 MiB，不自动抽样。
+大坐标点云使用局部坐标与对象平移保留原位置；源轴向、单位与 CRS 不自动转换。
+点云导出为 GLB POINTS，不回写原始点云文件。业务属性配套文件、字段精度及保留
+范围见 [点云与 userData 接入说明](docs/point-cloud-import.md)。
 
 3MF、Collada、USD、E57、RCP 等尚未接入；GIS、3D Tiles 与坐标重投影留到后续。
 

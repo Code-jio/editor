@@ -145,6 +145,7 @@ function handleFiles(event: Event): void {
                 <dd>{{ plugin.detail }}</dd>
               </template>
             </dl>
+            <p>接入业务属性：将模型与配套 JSON 一起选择，例如 scan.pcd 与 scan.pcd.userdata.json。JSON 对象中的字段会加入模型的 userData，重名字段会提示冲突。</p>
             <p>导出统一为 GLB。压缩几何与纹理解码后导出，文件可能增大。GIS / 3D Tiles 暂未支持。</p>
           </div>
         </details>

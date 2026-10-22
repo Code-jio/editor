@@ -1,4 +1,5 @@
 import { ResourceResolutionError } from '@/services/import/ResourceBundle'
+import { MetadataSidecarError } from '@/services/import/metadataSidecar'
 import { MODEL_FORMAT_LABEL } from '@/services/import/importCapabilities'
 import type { LoadQueueItem } from '@/types/editor'
 import type {
@@ -94,6 +95,9 @@ export function toModelImportError(
     recoverable = primaryError.recoverable
   } else if (primaryError instanceof MainFileReadError) {
     code = 'FILE_READ_FAILED'
+  } else if (primaryError instanceof MetadataSidecarError) {
+    code = 'INVALID_USER_DATA'
+    resourcePath = primaryError.resourcePath
   }
 
   return new ModelImportError(
@@ -104,7 +108,7 @@ export function toModelImportError(
         kind: 'queue-item',
         queueItemId: item.queueItemId,
       },
-      userMessage: USER_MESSAGES[code],
+      userMessage: primaryError instanceof MetadataSidecarError ? primaryError.message : USER_MESSAGES[code],
       technicalMessage: errorMessage(
         primaryError instanceof MainFileReadError
           ? primaryError.cause

@@ -13,6 +13,9 @@ import {
   type ModelImportAdapter,
 } from '@/services/import/adapters/ModelImportAdapter'
 import { ObjImportAdapter } from '@/services/import/adapters/ObjImportAdapter'
+import { PointCloudImportAdapter } from '@/services/import/adapters/PointCloudImportAdapter'
+import { LasImportAdapter } from '@/services/import/adapters/LasImportAdapter'
+import { applyMetadataSidecar } from '@/services/import/metadataSidecar'
 import { OperationCancelled } from '@/services/import/ModelLoadQueue'
 import {
   toModelImportError,
@@ -306,6 +309,8 @@ export class ModelImportService {
       new FbxImportAdapter(),
       new ObjImportAdapter(),
       new GeometryImportAdapter(),
+      new PointCloudImportAdapter(),
+      new LasImportAdapter(),
       new CadImportAdapter(),
       new IfcImportAdapter(),
     ]
@@ -429,6 +434,8 @@ export class ModelImportService {
       if (parsed === undefined) {
         throw new TypeError('The import adapter returned no result.')
       }
+
+      await applyMetadataSidecar(parsed.root, attempt, context.signal)
 
       resources = createCollectedModelResources()
       const analysis = analyzeModel(

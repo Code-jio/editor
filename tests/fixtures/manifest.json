@@ -88,6 +88,66 @@
       "semantic": "Owned big-endian binary PLY with RGB colors and no faces."
     },
     {
+      "path": "generated/point-cloud/colored-ascii.pcd",
+      "sha256": "fc5dced62f356e574cbeb14e9e2e842cf87578a29bb81b23c99da794dcaa79ba",
+      "size": 350,
+      "semantic": "Owned ASCII PCD with color, normals, intensity, unsigned label, and custom two-component temperature."
+    },
+    {
+      "path": "generated/point-cloud/colored-binary.pcd",
+      "sha256": "65c950b466554ee3cde0be66778983cdbe84227df8f4c7ac04910be3fda43b29",
+      "size": 379,
+      "semantic": "Owned little-endian binary PCD with the same semantic fields as ASCII."
+    },
+    {
+      "path": "generated/point-cloud/colored-compressed.pcd",
+      "sha256": "8141ebea1e3f3d3d4ae062d5b399fa16d116b55fd66379349528a1eaeba0d12f",
+      "size": 403,
+      "semantic": "Owned LZF compressed, field-major PCD with the same semantic fields as ASCII."
+    },
+    {
+      "path": "generated/point-cloud/colored.xyz",
+      "sha256": "2eef18aeec1fd293b03df9c43e46ff3c1a1d900f9084b9dae2ddda8aaf413625",
+      "size": 62,
+      "semantic": "Owned XYZRGB point cloud with three colored points."
+    },
+    {
+      "path": "generated/point-cloud/plain.xyz",
+      "sha256": "49facffd5a1fe0ea62c8027710e919e8dd64e4248f90765239da7f6ff9696a8d",
+      "size": 18,
+      "semantic": "Owned XYZ cloud without color."
+    },
+    {
+      "path": "generated/point-cloud/scan.pts",
+      "sha256": "1ca79e73b5824d203cfdf4d6f98cf203c4ebecf019f53179c27f0188b53f057c",
+      "size": 59,
+      "semantic": "Owned counted XYZ intensity RGB PTS cloud."
+    },
+    {
+      "path": "generated/point-cloud/georeferenced.xyz",
+      "sha256": "5b5e8047cfbd0d66e68d61ecd637dc57d1ad5c7497ed70726e0d69ec4f7703f6",
+      "size": 47,
+      "semantic": "Owned large world-coordinate XYZ cloud preserving sub-unit point distances through a local origin."
+    },
+    {
+      "path": "generated/pointcloud/georeferenced.las",
+      "sha256": "5a318fe60c58716c9f8740f341c64409861f3f86471802f2df2280c937fe55af",
+      "size": 519,
+      "semantic": "Original LAS 1.4 format 7: four georeferenced colored points with classification, intensity, exact GPS times and LAS user-data bytes."
+    },
+    {
+      "path": "generated/pointcloud/georeferenced.laz",
+      "sha256": "1396cab47aa54c1ae178d8c1d04668909bf60c0e0936c2fbd82b9be89cba9223",
+      "size": 645,
+      "semantic": "The owned LAS 1.4 format 7 fixture compressed with laspy 2.6.1 and lazrs 0.8.0; real layered LAZ decoding."
+    },
+    {
+      "path": "generated/pointcloud/legacy.laz",
+      "sha256": "233774687be320f501183e30be1c99d36354a93ca826ae383d646fd40da874a5",
+      "size": 431,
+      "semantic": "Original LAS 1.2 format 3 fixture compressed with laspy 2.6.1 and lazrs 0.8.0; real legacy LAZ decoding."
+    },
+    {
       "path": "generated/triangle.glb",
       "sha256": "8f9b9d6e21701222fea96c6520454799058cea3873ec508bf014ceeb01004132",
       "size": 1308,

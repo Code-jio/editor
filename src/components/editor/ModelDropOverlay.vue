@@ -48,7 +48,7 @@ function handleFiles(event: Event): void {
       <strong>
         {{ active ? '释放文件以追加到加载队列' : '拖入模型与依赖文件' }}
       </strong>
-      <span>支持 GLB、glTF、FBX、OBJ、STL、PLY、STEP、IGES、IFC；同批次文件共同解析依赖</span>
+      <span>支持常见模型、CAD 与 PCD、XYZ、PTS、LAS / LAZ 点云；模型、纹理与配套 JSON 可一起选择</span>
       <label
         v-if="!active && !hasModels"
         class="model-drop-overlay__picker"

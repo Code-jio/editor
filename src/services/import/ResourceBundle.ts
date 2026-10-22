@@ -1,4 +1,5 @@
 import { IMPORT_PLUGINS } from '@/services/import/importCapabilities'
+import { MetadataSidecarError } from '@/services/import/metadataSidecar'
 import type {
   BatchId,
   EditorWarning,
@@ -38,6 +39,7 @@ export interface ObjectUrlPort {
 export interface ResourceAttempt {
   readMainAsArrayBuffer(): Promise<ArrayBuffer>
   readMainAsText(): Promise<string>
+  readMetadataSidecar?(): Promise<{ text: string, resourcePath: string } | null>
   resolve(requestUrl: string): string
   listResolutionWarnings(): readonly EditorWarning[]
   dispose(): void
@@ -412,6 +414,32 @@ class LocalResourceAttempt implements ResourceAttempt {
   readMainAsText(): Promise<string> {
     this.#assertActive()
     return this.#fileReader.readAsText(this.#mainFile.file)
+  }
+
+  async readMetadataSidecar(): Promise<{ text: string, resourcePath: string } | null> {
+    this.#assertActive()
+    const path = `${this.#mainFile.normalizedPath}.userdata.json`
+    // Business data must never fall back to an unrelated directory's basename.
+    const candidates = this.#pathIndexes.exactRelativePath.get(path)
+      ?? this.#pathIndexes.insensitiveRelativePath.get(path.toLowerCase())
+      ?? []
+    if (candidates.length > 1) {
+      throw new ResourceResolutionError('AMBIGUOUS_DEPENDENCY', path, candidatePaths(candidates))
+    }
+    const file = candidates[0]
+    if (file === undefined) return null
+    if (file.byteLength > 1024 * 1024) {
+      throw new MetadataSidecarError(file.normalizedPath, 'userData 配套文件超过 1 MiB，请只提供对象级业务属性。')
+    }
+    if (file.normalizedPath !== path) this.#recordCaseMismatchWarning(path, file)
+    let text: string
+    try {
+      text = await this.#fileReader.readAsText(file.file)
+    } catch (error) {
+      throw new MetadataSidecarError(file.normalizedPath, '无法读取 userData 配套文件。', error)
+    }
+    this.#assertActive()
+    return { text, resourcePath: file.normalizedPath }
   }
 
   resolve(requestUrl: string): string {

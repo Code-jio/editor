@@ -10,6 +10,7 @@ export default defineProject({
       'three',
       'three/addons/controls/OrbitControls.js',
       'three/addons/controls/TransformControls.js',
+      'laz-perf/lib/worker/laz-perf.js',
     ],
   },
   resolve: {

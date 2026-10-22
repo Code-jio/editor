@@ -1,3 +1,4 @@
+import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 
 import { MainFileReadError } from '@/services/import/importErrors'
@@ -278,6 +279,17 @@ export class GltfImportAdapter implements ModelImportAdapter {
         }),
         scope,
       )
+      // glTF does not define point size. Use the same 3px viewport convention
+      // as native point imports without adding editor fields to user metadata.
+      gltf.scene.traverse((object) => {
+        if (!(object instanceof THREE.Points)) return
+        const materials = Array.isArray(object.material) ? object.material : [object.material]
+        for (const material of materials) {
+          if (!(material instanceof THREE.PointsMaterial)) continue
+          material.size = 3
+          material.sizeAttenuation = false
+        }
+      })
       return {
         root: gltf.scene,
         animations: [...gltf.animations],

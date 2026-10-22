@@ -1269,6 +1269,36 @@ describe('EditorEngine selection', () => {
 })
 
 describe('EditorEngine part transforms', () => {
+  it('transforms a point-cloud root and restores its imported origin through undo, redo, and reset', () => {
+    const { engine, transformControls } = mountedEngine()
+    const points = new THREE.Points(new THREE.BufferGeometry().setAttribute(
+      'position', new THREE.Float32BufferAttribute([0, 0, 0, 0.125, 0.5, 1], 3),
+    ), new THREE.PointsMaterial())
+    points.position.set(500_000, 4_000_000, 125)
+    points.userData = { sourceOrigin: [500_000, 4_000_000, 125], survey: 'A' }
+    const metadata = JSON.stringify(points.userData)
+    const modelId = engine.registerModel(importedModel(points, 'survey.pcd'))
+    engine.setSelection(points.uuid as ObjectUuid)
+    expect(transformControls.object).toBe(points)
+    expect(engine.getTransformSelectionState().transformable).toBe(true)
+    transformControls.dispatch('mouseDown')
+    points.position.x += 12
+    transformControls.dispatch('objectChange')
+    transformControls.dispatch('mouseUp')
+    expect(engine.getModel(modelId)?.contentRevision).toBe(1)
+    expect(engine.undo()?.kind).toBe('transform')
+    expect(points.position.toArray()).toEqual([500_000, 4_000_000, 125])
+    expect(engine.redo()?.kind).toBe('transform')
+    expect(points.position.x).toBe(500_012)
+    expect(engine.resetSelectedTransform()).toBe(true)
+    expect(points.position.toArray()).toEqual([500_000, 4_000_000, 125])
+    expect(JSON.stringify(points.userData)).toBe(metadata)
+    expect(points.geometry.getAttribute('position').getX(1)).toBe(0.125)
+    engine.dispose()
+    points.geometry.dispose()
+    points.material.dispose()
+  })
+
   it('owns grid, axes, and transform helpers outside model roots and attaches only eligible child parts', () => {
     const { engine, renderer, transformControls } = mountedEngine()
     const root = new THREE.Group()

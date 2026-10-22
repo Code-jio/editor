@@ -6,6 +6,8 @@ import { fileURLToPath } from 'node:url'
 import { compressedFixtureDefinitions, createCompressedFixtures } from './compressed-fixtures.mjs'
 import { cadFixtureDefinitions, createCadFixtures } from './cad-fixtures.mjs'
 import { geometryFixtureDefinitions, createGeometryFixtures } from './stl-ply-fixtures.mjs'
+import { pointCloudFixtureDefinitions, createPointCloudFixtures } from './point-cloud-fixtures.mjs'
+import { lasFixtureDefinitions, createLasFixtures } from './las-fixtures.mjs'
 
 const fixtureRoot = path.dirname(fileURLToPath(import.meta.url))
 const checkerPng = Buffer.from(
@@ -17,6 +19,8 @@ const fixtureDefinitions = [
   ...compressedFixtureDefinitions,
   ...cadFixtureDefinitions,
   ...geometryFixtureDefinitions,
+  ...pointCloudFixtureDefinitions,
+  ...lasFixtureDefinitions,
   {
     path: 'generated/triangle.glb',
     semantic: 'Valid binary glTF 2.0 containing one textured triangle.',
@@ -594,6 +598,8 @@ function buildArtifacts() {
     ...createCompressedFixtures(),
     ...createCadFixtures(),
     ...createGeometryFixtures(),
+    ...createPointCloudFixtures(),
+    ...createLasFixtures(),
     ['generated/triangle.glb', createBinaryGltf()],
     ['generated/gltf/model.gltf', externalGltf],
     ['generated/gltf/mesh.bin', createTriangleBuffer()],
