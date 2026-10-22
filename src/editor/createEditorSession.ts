@@ -1,4 +1,7 @@
 import { createPinia, type Pinia } from 'pinia'
+import { watch } from 'vue'
+import { OptimizationController } from '@/editor/OptimizationController'
+import { loadOptimizationResult } from '@/services/optimization/loadOptimizationResult'
 
 import {
   runCleanupActions,
@@ -117,6 +120,7 @@ export interface CreateEditorSessionOptions {
 
 export interface EditorSession {
   readonly store: EditorStore
+  readonly optimization: OptimizationController
   mountViewport(element: HTMLElement): void
   unmountViewport(): void
   resizeViewport(width: number, height: number): void
@@ -1018,9 +1022,17 @@ export function createEditorSession(
   })
   constructionCleanup.push(() => queue.dispose())
 
-  const unsubscribeEngine = engine.subscribe(() => {
+  const unsubscribeEngine = engine.subscribe((event) => {
     syncModelsAndTree()
     syncTransformSelectionState()
+    if (event.type === 'model-replaced' && store.selectedModelId === event.modelId) {
+      const editorMode = store.userDataEditorMode
+      const model = engine.getModel(event.modelId)
+      const uuid = store.selectedUuid !== null && engine.getObject(store.selectedUuid) !== undefined
+        ? store.selectedUuid : model?.root.uuid as ObjectUuid | undefined
+      selectCommittedObject(uuid ?? null)
+      store.userDataEditorMode = editorMode
+    }
   })
   constructionCleanup.push(unsubscribeEngine)
   const unsubscribeQueue = queue.subscribe(() => {
@@ -1648,8 +1660,50 @@ export function createEditorSession(
   syncModelsAndTree()
   syncQueue()
 
+  const optimizationExporter = new GlbExportService(engine, {
+    ...options.exportOptions,
+    assertTokenCurrent: (token) => {
+      if (disposed || token.workspaceGeneration !== workspaceGeneration) throw new OperationCancelled()
+    },
+  })
+  const optimization = new OptimizationController({
+    selectedModel: () => store.selectedModelId === null ? undefined : engine.getModel(store.selectedModelId),
+    isBlocked: () => disposed || draftEditingBlocked() || engine.isTransformDragging(),
+    hasDraft: () => store.userDataDraftDirty,
+    prepare: () => enqueueDraftTransaction(false, (epoch) => {
+      if (store.selectedModelId === null || draftEditingBlocked() || engine.isTransformDragging()) return false
+      return resolveDraft({ kind: 'export', scope: { kind: 'model', modelId: store.selectedModelId } }, epoch)
+    }),
+    freeze: (model) => optimizationExporter.export({
+      scope: { kind: 'model', modelId: model.modelId }, purpose: 'optimization',
+      token: { workspaceGeneration, operationId: operationIdFactory() },
+    }),
+    parse: (data, identity, signal) => loadOptimizationResult(data, identity, signal, registry, importService),
+    preview: (modelId, model) => engine.setOptimizationPreview(modelId, model),
+    clearPreview: () => engine.clearOptimizationPreview(),
+    setView: (view, display) => engine.setOptimizationView(view, display),
+    apply: (modelId, revision) => engine.applyOptimizationPreview(modelId, revision),
+    download: async (data, fileName) => {
+      await download.download({ data, fileName, mimeType: 'model/gltf-binary', exportedRevisions: new Map(), warnings: [] },
+        { workspaceGeneration, operationId: operationIdFactory() })
+    },
+  })
+  const stopOptimizationWatch = watch(
+    () => [store.selectedModelId, store.models, store.userDataDraftDirty, store.workspaceGeneration],
+    () => optimization.syncSelection(), { flush: 'sync', immediate: true },
+  )
+  constructionCleanup.push(() => optimization.dispose(), stopOptimizationWatch)
+  const pageLifecycle = typeof window === 'undefined' ? undefined : window
+  // pagehide runs after a leave-confirmation is accepted, including BFCache.
+  // Keep the workspace usable on return, but stop the local encoder session.
+  const closeOptimizationOnLeave = (): void => optimization.close()
+  pageLifecycle?.addEventListener('pagehide', closeOptimizationOnLeave)
+  const stopOptimizationPageLifecycle = (): void => pageLifecycle?.removeEventListener('pagehide', closeOptimizationOnLeave)
+  constructionCleanup.push(stopOptimizationPageLifecycle)
+
   return {
     store,
+    optimization,
     mountViewport: (element) => {
       if (disposed) {
         return
@@ -1981,6 +2035,9 @@ export function createEditorSession(
         [
           unsubscribeQueue,
           unsubscribeEngine,
+          stopOptimizationWatch,
+          stopOptimizationPageLifecycle,
+          () => optimization.dispose(),
           () => queue.dispose(),
           () => engine.dispose(),
           () => registry.dispose(),

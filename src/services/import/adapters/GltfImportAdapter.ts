@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { restoreOptimizationIdentity } from '@/services/optimization/optimizationIdentity'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 
 import { MainFileReadError } from '@/services/import/importErrors'
@@ -282,6 +283,12 @@ export class GltfImportAdapter implements ModelImportAdapter {
       // glTF does not define point size. Use the same 3px viewport convention
       // as native point imports without adding editor fields to user metadata.
       gltf.scene.traverse((object) => {
+        const nodeIndex = gltf.parser.associations.get(object)?.nodes
+        const node = nodeIndex === undefined ? undefined : gltf.parser.json.nodes?.[nodeIndex]
+        // The loader's convenience copy of node.name is not authored extras.
+        // Preserve a business field named "name", but don't invent one on import.
+        if (node?.name !== undefined && !Object.hasOwn(node.extras ?? {}, 'name')
+          && object.userData.name === node.name) delete object.userData.name
         if (!(object instanceof THREE.Points)) return
         const materials = Array.isArray(object.material) ? object.material : [object.material]
         for (const material of materials) {
@@ -290,10 +297,22 @@ export class GltfImportAdapter implements ModelImportAdapter {
           material.sizeAttenuation = false
         }
       })
+      let root = gltf.scene as THREE.Object3D
+      try {
+        if (input.optimizationIdentity !== undefined) {
+          root = restoreOptimizationIdentity(gltf.scene, gltf.parser.associations, input.optimizationIdentity, gltf.parser.json.nodes, gltf.animations)
+        }
+      } catch (error) {
+        const resources = createCollectedModelResources()
+        for (const scene of gltf.scenes) collectModelResources(scene, resources)
+        disposeCollectedModelResources(resources)
+        throw error
+      }
       return {
-        root: gltf.scene,
+        root,
         animations: [...gltf.animations],
         warnings: capabilities.warnings,
+        gltfExtensions: [...capabilities.used],
       }
     } finally {
       runCleanupActions(ownedCleanups.reverse())

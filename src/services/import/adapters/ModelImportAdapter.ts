@@ -1,4 +1,5 @@
 import type * as THREE from 'three'
+import type { OptimizationIdentity } from '@/services/optimization/optimizationIdentity'
 
 import type { ResourceAttempt } from '@/services/import/ResourceBundle'
 import type {
@@ -12,6 +13,7 @@ export interface AdapterInput {
   attempt: ResourceAttempt
   manager: THREE.LoadingManager
   signal?: AbortSignal
+  optimizationIdentity?: OptimizationIdentity
   registerCleanup?: (cleanup: () => void) => void
   reportProgress?: (progress: number | null) => void
 }
@@ -20,6 +22,7 @@ export interface AdapterResult {
   root: THREE.Object3D
   animations: THREE.AnimationClip[]
   warnings: EditorWarning[]
+  gltfExtensions?: readonly string[]
 }
 
 export interface ModelImportAdapter {

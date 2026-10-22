@@ -1,4 +1,5 @@
 import * as THREE from 'three'
+import { tagOptimizationClone } from '@/services/optimization/optimizationIdentity'
 import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js'
 import type { GLTFExporterOptions } from 'three/addons/exporters/GLTFExporter.js'
 
@@ -314,7 +315,9 @@ export class GlbExportService implements GlbExportServiceContract {
     try {
       temporaryScene = new THREE.Scene()
       for (const model of models) {
-        temporaryScene.add(cloneModelRootForExport(model.root))
+        const clone = cloneModelRootForExport(model.root)
+        if (request.purpose === 'optimization') tagOptimizationClone(clone)
+        temporaryScene.add(clone)
       }
     } catch (error: unknown) {
       throw new ExportGenerationError(error)

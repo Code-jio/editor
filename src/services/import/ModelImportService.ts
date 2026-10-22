@@ -19,6 +19,7 @@ import { applyMetadataSidecar } from '@/services/import/metadataSidecar'
 import { normalizeModelUnits } from '@/services/import/modelUnits'
 import { OperationCancelled } from '@/services/import/ModelLoadQueue'
 import type { ResolveImportUnit } from '@/types/modelUnits'
+import type { OptimizationIdentity } from '@/services/optimization/optimizationIdentity'
 import {
   toModelImportError,
   unsupportedFormatError,
@@ -41,6 +42,7 @@ import {
 
 export interface ImportContext {
   readonly signal?: AbortSignal
+  readonly optimizationIdentity?: OptimizationIdentity
   workspaceGeneration: number
   operationId: string
   reportPhase(phase: LoadPhase): void
@@ -377,6 +379,7 @@ export class ModelImportService {
       parsed = await adapter.parse({
         item, attempt, manager,
         signal: context.signal,
+        optimizationIdentity: context.optimizationIdentity,
         registerCleanup: (cleanup) => adapterCleanup.push(cleanup),
         reportProgress: context.reportProgress,
       })
@@ -467,7 +470,7 @@ export class ModelImportService {
       return {
         root: parsed.root,
         animations: [...parsed.animations],
-        source: { ...modelSource(item), units: normalized.units },
+        source: { ...modelSource(item), units: normalized.units, gltfExtensions: parsed.gltfExtensions },
         statistics: analysis.statistics,
         warnings: [
           ...parsed.warnings,
