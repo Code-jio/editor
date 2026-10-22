@@ -75,6 +75,7 @@ describe('SelectionController selection bounds', () => {
     expect(Array.from(helper.geometry.getAttribute('position').array).every((value) => Math.abs(value) === 1)).toBe(true)
     expect(Array.from(points.geometry.getAttribute('position').array)).toEqual(positions)
     expect(points.userData).toEqual({ surveyId: 'site-a' })
+    expect(helper.material).toMatchObject({ toneMapped: false, transparent: true, opacity: 0.8, depthWrite: false, depthTest: true })
     expect(helper.layers.mask).toBe(1 << 1)
     controller.dispose()
   })

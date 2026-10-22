@@ -47,6 +47,10 @@ const canvasHost = ref<HTMLElement>()
 const localMountFailed = ref(false)
 let resizeObserver: ResizeObserver | undefined
 let ownedViewportPort: ModelViewportPort | undefined
+let resolutionQuery: MediaQueryList | undefined
+let windowResizeListening = false
+let observedPixelRatio = 1
+let lastContentSize: { width: number; height: number } | undefined
 
 const visibleError = computed(() => {
   if (props.webglError !== null && props.webglError.trim().length > 0) {
@@ -83,6 +87,12 @@ function handleResize(entries: ResizeObserverEntry[]): void {
 
   const entry = entries.find((candidate) => candidate.target === host)
 
+  if (entry !== undefined) {
+    lastContentSize = entry.contentRect.width > 0 && entry.contentRect.height > 0
+      ? { width: entry.contentRect.width, height: entry.contentRect.height }
+      : undefined
+  }
+
   if (
     entry === undefined
     || entry.contentRect.width <= 0
@@ -105,10 +115,59 @@ function reportInteractionError(error: unknown): void {
   }
 }
 
+function readPixelRatio(): number {
+  const ratio = window.devicePixelRatio
+  return Number.isFinite(ratio) && ratio > 0 ? ratio : 1
+}
+
 function closeNavigationHelp(event: KeyboardEvent): void {
   const details = event.currentTarget as HTMLDetailsElement
   details.open = false
   details.querySelector('summary')?.focus()
+}
+
+function releaseResolutionQuery(): void {
+  const query = resolutionQuery
+  resolutionQuery = undefined
+  query?.removeEventListener('change', handlePixelRatioChange)
+}
+
+function watchPixelRatio(): void {
+  releaseResolutionQuery()
+  if (typeof window.matchMedia !== 'function') {
+    return
+  }
+  // A resolution query changes when leaving its current DPR. Recreate it for
+  // the new screen/zoom level so subsequent changes are observed as well.
+  resolutionQuery = window.matchMedia(`(resolution: ${observedPixelRatio}dppx)`)
+  resolutionQuery.addEventListener('change', handlePixelRatioChange)
+}
+
+function handlePixelRatioChange(): void {
+  const host = canvasHost.value
+  const port = ownedViewportPort
+  if (host === undefined || port === undefined) {
+    return
+  }
+  const ratio = readPixelRatio()
+  if (ratio === observedPixelRatio) {
+    return
+  }
+  observedPixelRatio = ratio
+  try {
+    watchPixelRatio()
+  } catch (error: unknown) {
+    reportInteractionError(error)
+  }
+  try {
+    const bounds = host.getBoundingClientRect()
+    const size = bounds.width > 0 && bounds.height > 0 ? bounds : lastContentSize
+    if (size !== undefined) {
+      port.resizeViewport(size.width, size.height)
+    }
+  } catch (error: unknown) {
+    reportInteractionError(error)
+  }
 }
 
 function syncTransformInteraction(): void {
@@ -136,6 +195,21 @@ function releaseViewportOwnership(): void {
 
   resizeObserver = undefined
   ownedViewportPort = undefined
+  lastContentSize = undefined
+
+  if (windowResizeListening) {
+    windowResizeListening = false
+    try {
+      window.removeEventListener('resize', handlePixelRatioChange)
+    } catch (error: unknown) {
+      reportInteractionError(error)
+    }
+  }
+  try {
+    releaseResolutionQuery()
+  } catch (error: unknown) {
+    reportInteractionError(error)
+  }
 
   if (port === undefined) {
     return
@@ -217,6 +291,10 @@ onMounted(() => {
     const observer = new ResizeObserver(handleResize)
     resizeObserver = observer
     observer.observe(host)
+    observedPixelRatio = readPixelRatio()
+    windowResizeListening = true
+    window.addEventListener('resize', handlePixelRatioChange)
+    watchPixelRatio()
   } catch {
     localMountFailed.value = true
     releaseViewportOwnership()

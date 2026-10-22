@@ -1537,6 +1537,52 @@ describe('EditorEngine viewport lifecycle', () => {
     expect(engine.pick(0, 0)).toBeNull()
   })
 
+  it('refreshes display scale even when CSS dimensions stay the same', () => {
+    const options = { devicePixelRatio: 1 }
+    const { engine, renderer, scheduler } = mountedEngine(options)
+    engine.resize(750, 721)
+    expect(renderer.pixelRatios.at(-1)).toBe(1.5)
+    options.devicePixelRatio = 2
+    engine.resize(750, 721)
+    expect(renderer.pixelRatios.at(-1)).toBe(2)
+    options.devicePixelRatio = 1
+    engine.resize(750, 721)
+    expect(renderer.pixelRatios.at(-1)).toBe(1.5)
+    engine.resize(NaN, 721)
+    expect(renderer.sizes.at(-1)).toEqual([750, 721])
+    expect(scheduler.size).toBe(1)
+    engine.dispose()
+  })
+
+  it('resizes native drawing buffers atomically within budget and restores context settings', () => {
+    const renderer = new TestRenderer()
+    const atomicResize = vi.fn<(width: number, height: number, ratio: number) => void>()
+    const container = document.createElement('div')
+    container.style.cssText = 'width: 750px; height: 721px'
+    document.body.append(container)
+    const engine = new EditorEngine({
+      rendererFactory: () => Object.assign(renderer, { setDrawingBufferSize: atomicResize }),
+      controlsFactory: () => new TestControls(),
+      devicePixelRatio: () => 2,
+    })
+    engine.mount(container)
+    engine.resize(7680, 4320)
+    engine.resize(750, 721)
+    for (const [width, height, ratio] of atomicResize.mock.calls) {
+      expect(Math.floor(width * ratio) * Math.floor(height * ratio)).toBeLessThanOrEqual(8_000_000)
+    }
+    expect(renderer.pixelRatios).toHaveLength(0)
+    expect(renderer.sizes).toHaveLength(0)
+    const allocations = atomicResize.mock.calls.length
+    renderer.outputColorSpace = THREE.NoColorSpace
+    renderer.domElement.dispatchEvent(new Event('webglcontextrestored'))
+    expect(atomicResize).toHaveBeenCalledTimes(allocations + 1)
+    expect(atomicResize).toHaveBeenLastCalledWith(750, 721, 2)
+    expect(renderer.outputColorSpace).toBe(THREE.SRGBColorSpace)
+    engine.dispose()
+    container.remove()
+  })
+
   it('emits context events and disposes renderer, controls, and DOM idempotently', () => {
     const { engine, renderer, controls, container } = mountedEngine()
     const events: EngineEvent[] = []
@@ -1683,7 +1729,7 @@ describe('EditorEngine viewport lifecycle', () => {
     const { engine, renderer, controls, scheduler, container } =
       mountedEngine()
     engine.mount(container)
-    expect(renderer.pixelRatios).toEqual([1])
+    expect(renderer.pixelRatios).toEqual([1.5])
 
     engine.frameAll()
     engine.frameModel('missing' as ModelId)

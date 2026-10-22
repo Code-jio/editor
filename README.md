@@ -30,6 +30,9 @@ pnpm dev
 然后在桌面浏览器打开 Vite 输出的本地地址。编辑器要求窗口宽度至少为
 800px；1024px 以下使用单侧栏紧凑模式。
 
+视口使用 MSAA 与有像素预算限制的超采样，支持圆形点云及显示密度变化。
+渲染范围、资源限制与验证方式见 [视口清晰度说明](docs/viewport-rendering.md)。
+
 ## 在线部署
 
 生产站点通过 GitHub Actions 自动部署到 GitHub Pages：

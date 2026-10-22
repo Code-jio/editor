@@ -172,6 +172,13 @@ export class SelectionController {
         const helper = new THREE.Box3Helper(new THREE.Box3(), 0xdf946f)
         helper.name = SELECTION_HELPER_NAME
         helper.layers.set(HELPER_LAYER)
+        const materials = Array.isArray(helper.material) ? helper.material : [helper.material]
+        for (const material of materials) {
+          material.toneMapped = false
+          material.transparent = true
+          material.opacity = 0.8
+          material.depthWrite = false
+        }
         this.helper = helper
         this.helperObject = object
         this.update()

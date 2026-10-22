@@ -12,6 +12,11 @@ interface ObserverRecord {
 }
 
 const observers: ObserverRecord[] = []
+const resolutionQueries: {
+  media: string
+  addEventListener: ReturnType<typeof vi.fn>
+  removeEventListener: ReturnType<typeof vi.fn>
+}[] = []
 
 class ControlledResizeObserver implements ResizeObserver {
   readonly observe = vi.fn()
@@ -72,7 +77,14 @@ function viewportPort(
 describe('ModelViewport', () => {
   beforeEach(() => {
     observers.length = 0
+    resolutionQueries.length = 0
     vi.stubGlobal('ResizeObserver', ControlledResizeObserver)
+    vi.stubGlobal('devicePixelRatio', 1)
+    vi.stubGlobal('matchMedia', vi.fn((media: string) => {
+      const query = { media, addEventListener: vi.fn(), removeEventListener: vi.fn() }
+      resolutionQueries.push(query)
+      return query
+    }))
   })
 
   afterEach(() => {
@@ -122,6 +134,117 @@ describe('ModelViewport', () => {
 
     expect(port.resizeViewport).toHaveBeenCalledOnce()
     expect(port.resizeViewport).toHaveBeenCalledWith(913.5, 517.25)
+    wrapper.unmount()
+  })
+
+  it('resizes unchanged CSS dimensions on DPR changes and rearms the resolution query', () => {
+    const port = viewportPort()
+    const wrapper = mount(ModelViewport, { props: { port, hasModels: true } })
+    const host = wrapper.get('[data-testid="model-viewport-canvas"]').element
+    observers[0]!.callback([resizeEntry(host, 913.5, 517.25)], {} as ResizeObserver)
+    vi.mocked(port.resizeViewport).mockClear()
+    const firstQuery = resolutionQueries[0]!
+    expect(firstQuery.media).toBe('(resolution: 1dppx)')
+    const firstChange = firstQuery.addEventListener.mock.calls[0]![1] as () => void
+
+    vi.stubGlobal('devicePixelRatio', 2)
+    firstChange()
+
+    expect(port.resizeViewport).toHaveBeenCalledExactlyOnceWith(913.5, 517.25)
+    expect(firstQuery.removeEventListener).toHaveBeenCalledExactlyOnceWith('change', firstChange)
+    const secondQuery = resolutionQueries[1]!
+    expect(secondQuery.media).toBe('(resolution: 2dppx)')
+    vi.stubGlobal('devicePixelRatio', 1.5)
+    const secondChange = secondQuery.addEventListener.mock.calls[0]![1] as () => void
+    secondChange()
+    expect(port.resizeViewport).toHaveBeenCalledTimes(2)
+    expect(resolutionQueries[2]!.media).toBe('(resolution: 1.5dppx)')
+    wrapper.unmount()
+  })
+
+  it('uses window resize as a DPR fallback without repeating work at the same ratio', () => {
+    vi.stubGlobal('matchMedia', undefined)
+    const port = viewportPort()
+    const wrapper = mount(ModelViewport, { props: { port, hasModels: true } })
+    const host = wrapper.get('[data-testid="model-viewport-canvas"]').element
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(resizeEntry(host, 800, 500).contentRect)
+
+    window.dispatchEvent(new Event('resize'))
+    expect(port.resizeViewport).not.toHaveBeenCalled()
+    vi.stubGlobal('devicePixelRatio', 2)
+    window.dispatchEvent(new Event('resize'))
+    expect(port.resizeViewport).toHaveBeenCalledExactlyOnceWith(800, 500)
+    window.dispatchEvent(new Event('resize'))
+    expect(port.resizeViewport).toHaveBeenCalledOnce()
+    wrapper.unmount()
+  })
+
+  it('releases window and resolution listeners and ignores late callbacks after unmount', () => {
+    const port = viewportPort()
+    const remove = vi.spyOn(window, 'removeEventListener')
+    const wrapper = mount(ModelViewport, { props: { port, hasModels: true } })
+    const host = wrapper.get('[data-testid="model-viewport-canvas"]').element
+    const observer = observers[0]!
+    observer.callback([resizeEntry(host, 800, 500)], {} as ResizeObserver)
+    vi.mocked(port.resizeViewport).mockClear()
+    const query = resolutionQueries[0]!
+    const change = query.addEventListener.mock.calls[0]![1] as () => void
+
+    wrapper.unmount()
+    vi.stubGlobal('devicePixelRatio', 2)
+    change()
+    window.dispatchEvent(new Event('resize'))
+    observer.callback([resizeEntry(host, 800, 500)], {} as ResizeObserver)
+
+    expect(query.removeEventListener).toHaveBeenCalledExactlyOnceWith('change', change)
+    expect(remove).toHaveBeenCalledWith('resize', change)
+    expect(port.resizeViewport).not.toHaveBeenCalled()
+    expect(port.unmountViewport).toHaveBeenCalledOnce()
+  })
+
+  it('ignores DPR changes when the viewport has no positive dimensions', () => {
+    const port = viewportPort()
+    const wrapper = mount(ModelViewport, { props: { port, hasModels: true } })
+    const host = wrapper.get('[data-testid="model-viewport-canvas"]').element
+    const observer = observers[0]!
+    observer.callback([resizeEntry(host, 800, 500)], {} as ResizeObserver)
+    observer.callback([resizeEntry(host, 0, 0)], {} as ResizeObserver)
+    vi.mocked(port.resizeViewport).mockClear()
+    vi.stubGlobal('devicePixelRatio', 2)
+    window.dispatchEvent(new Event('resize'))
+    expect(port.resizeViewport).not.toHaveBeenCalled()
+    wrapper.unmount()
+  })
+
+  it('reports DPR resize errors without preventing later ownership cleanup', () => {
+    const failure = new Error('DPR resize failed')
+    const port = viewportPort({ resizeViewport: vi.fn(() => { throw failure }) })
+    const wrapper = mount(ModelViewport, { props: { port, hasModels: true } })
+    const host = wrapper.get('[data-testid="model-viewport-canvas"]').element
+    vi.spyOn(host, 'getBoundingClientRect').mockReturnValue(resizeEntry(host, 800, 500).contentRect)
+    vi.stubGlobal('devicePixelRatio', 2)
+    window.dispatchEvent(new Event('resize'))
+    expect(wrapper.emitted('selection-error')).toEqual([[failure]])
+    wrapper.unmount()
+    expect(port.unmountViewport).toHaveBeenCalledOnce()
+  })
+
+  it('removes partially installed listeners if resolution observation fails during mount', async () => {
+    const failure = new Error('media listener unavailable')
+    const removeQueryListener = vi.fn()
+    vi.stubGlobal('matchMedia', vi.fn(() => ({
+      addEventListener: () => { throw failure },
+      removeEventListener: removeQueryListener,
+    })))
+    const remove = vi.spyOn(window, 'removeEventListener')
+    const port = viewportPort()
+    const wrapper = mount(ModelViewport, { props: { port, hasModels: true } })
+    await nextTick()
+    expect(wrapper.get('[role="alert"]').text()).toContain('三维视口无法初始化')
+    expect(remove).toHaveBeenCalledWith('resize', expect.any(Function))
+    expect(removeQueryListener).toHaveBeenCalledWith('change', expect.any(Function))
+    expect(port.unmountViewport).toHaveBeenCalledOnce()
+    wrapper.unmount()
   })
 
   it('enables transform interaction only while the owned viewport is active and usable', async () => {

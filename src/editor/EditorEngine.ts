@@ -5,6 +5,8 @@ import type { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js'
 
 import { runCleanupActions } from '@/editor/cleanup'
 import { EditorHistory, type EditorHistoryEntry, type HistoryDirection } from '@/editor/EditorHistory'
+import { DEFAULT_MAX_VIEWPORT_DIMENSION, viewportPixelRatio } from '@/editor/viewportResolution'
+import { installPointCloudAppearance, type PointCloudAppearanceLease } from '@/editor/pointCloudAppearance'
 import {
   createSafeDiagnosticReporter,
   EngineEventDispatcher,
@@ -69,6 +71,7 @@ export interface RendererPort {
   toneMappingExposure: number
   setPixelRatio(value: number): void
   setSize(width: number, height: number): void
+  setDrawingBufferSize?(width: number, height: number, pixelRatio: number): void
   render(scene: THREE.Scene, camera: THREE.Camera): void
   dispose(): void
 }
@@ -107,6 +110,13 @@ function configureRenderer(renderer: RendererPort): void {
   renderer.outputColorSpace = THREE.SRGBColorSpace
   renderer.toneMapping = THREE.ACESFilmicToneMapping
   renderer.toneMappingExposure = TONE_MAPPING_EXPOSURE
+}
+
+function maxViewportDimension(renderer: RendererPort): number {
+  if (!(renderer instanceof THREE.WebGLRenderer)) return DEFAULT_MAX_VIEWPORT_DIMENSION
+  const gl = renderer.getContext()
+  const viewport = gl.getParameter(gl.MAX_VIEWPORT_DIMS) as Int32Array
+  return Math.min(gl.getParameter(gl.MAX_RENDERBUFFER_SIZE) as number, viewport[0]!, viewport[1]!)
 }
 
 function createDefaultControls(
@@ -299,6 +309,8 @@ export class EditorEngine {
   private readonly axesHelper = new THREE.AxesHelper(AXES_SIZE)
   private readonly models = new Map<ModelId, ModelRecord>()
   private readonly history = new EditorHistory()
+  private readonly pointAppearances = new Map<ModelId, PointCloudAppearanceLease>()
+  private viewportMultisampled = false
   private readonly revisionSequences = new Map<ModelId, number>()
   private readonly objects = new Map<ObjectUuid, THREE.Object3D>()
   private readonly objectModels = new Map<ObjectUuid, ModelId>()
@@ -321,6 +333,10 @@ export class EditorEngine {
   private readonly scheduleRender: (callback: FrameRequestCallback) => number
   private readonly cancelRender: (id: number) => void
   private renderer: RendererPort | undefined
+  private renderPixelRatio: number | undefined
+  private renderWidth = 0
+  private renderHeight = 0
+  private renderDimensionLimit = DEFAULT_MAX_VIEWPORT_DIMENSION
   private controls: ControlsPort | undefined
   private container: HTMLElement | undefined
   private frameRequestId: number | undefined
@@ -338,6 +354,13 @@ export class EditorEngine {
   }
 
   private readonly handleContextRestored = (): void => {
+    if (this.renderer !== undefined) {
+      configureRenderer(this.renderer)
+      this.renderDimensionLimit = maxViewportDimension(this.renderer)
+      this.renderPixelRatio = undefined
+      if (this.container !== undefined) this.resize(this.container.clientWidth, this.container.clientHeight)
+      this.refreshViewportAppearance()
+    }
     this.events.emit({ type: 'webgl-context-restored' })
     this.requestRender()
   }
@@ -439,7 +462,8 @@ export class EditorEngine {
     if (this.renderer === undefined) {
       this.renderer = this.rendererFactory()
       configureRenderer(this.renderer)
-      this.renderer.setPixelRatio(Math.min(this.devicePixelRatio(), 2))
+      this.renderDimensionLimit = maxViewportDimension(this.renderer)
+      this.resizeDrawingBuffer(Math.max(container.clientWidth, 1), Math.max(container.clientHeight, 1))
       this.renderer.domElement.addEventListener(
         'webglcontextlost',
         this.handleContextLost,
@@ -448,6 +472,7 @@ export class EditorEngine {
         'webglcontextrestored',
         this.handleContextRestored,
       )
+      this.refreshViewportAppearance()
     }
 
     if (this.controls === undefined) {
@@ -478,14 +503,54 @@ export class EditorEngine {
   }
 
   resize(width: number, height: number): void {
-    if (this.disposed || width <= 0 || height <= 0) {
+    if (this.disposed || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
       return
     }
 
     this.camera.aspect = width / height
     this.camera.updateProjectionMatrix()
-    this.renderer?.setSize(width, height)
+    this.resizeDrawingBuffer(width, height)
     this.requestRender()
+  }
+
+  private resizeDrawingBuffer(width: number, height: number): void {
+    if (this.renderer === undefined) return
+    const ratio = viewportPixelRatio(width, height, this.devicePixelRatio(), this.renderDimensionLimit)
+    if (this.renderer.setDrawingBufferSize !== undefined) {
+      // Change scale and size together: setPixelRatio would first allocate a
+      // buffer using the old (potentially much larger) CSS dimensions.
+      if (ratio !== this.renderPixelRatio || width !== this.renderWidth || height !== this.renderHeight) {
+        this.renderer.setDrawingBufferSize(width, height, ratio)
+      }
+    } else {
+      if (ratio !== this.renderPixelRatio) this.renderer.setPixelRatio(ratio)
+      this.renderer.setSize(width, height)
+    }
+    this.renderPixelRatio = ratio
+    this.renderWidth = width
+    this.renderHeight = height
+  }
+
+  private refreshViewportAppearance(): void {
+    if (this.renderer instanceof THREE.WebGLRenderer) {
+      const gl = this.renderer.getContext()
+      this.viewportMultisampled = (gl.getParameter(gl.SAMPLES) as number) > 1
+    } else {
+      this.viewportMultisampled = false
+    }
+    for (const [modelId, record] of this.models) this.installModelAppearance(modelId, record.root)
+  }
+
+  private installModelAppearance(modelId: ModelId, root: THREE.Object3D): void {
+    const previous = this.pointAppearances.get(modelId)
+    this.pointAppearances.delete(modelId)
+    try {
+      previous?.dispose()
+      this.pointAppearances.set(modelId, installPointCloudAppearance(root, { multisampled: this.viewportMultisampled }))
+    } catch (error: unknown) {
+      // A presentation enhancement must not invalidate a successful import.
+      this.reportDiagnostic(error)
+    }
   }
 
   registerModel(model: ImportedModel): ModelId {
@@ -566,6 +631,7 @@ export class EditorEngine {
       ...recordSnapshot,
       resourceLease,
     })
+    this.installModelAppearance(modelId, root)
     this.nextInstanceOrdinal += 1
     this.events.emit({ type: 'model-added', modelId })
     this.requestRender()
@@ -600,6 +666,11 @@ export class EditorEngine {
         this.models.delete(modelId)
         this.revisionSequences.delete(modelId)
         this.history.removeModel(modelId)
+      },
+      () => {
+        const appearance = this.pointAppearances.get(modelId)
+        this.pointAppearances.delete(modelId)
+        appearance?.dispose()
       },
       () => record.resourceLease.release(),
       () => this.events.emit({ type: 'model-removed', modelId }),
