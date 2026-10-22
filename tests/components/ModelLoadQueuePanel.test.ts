@@ -33,6 +33,37 @@ function queueItem(
 }
 
 describe('ModelLoadQueuePanel', () => {
+  it('hides a closed empty or completed queue and keeps its history available when opened', async () => {
+    const wrapper = mount(ModelLoadQueuePanel, { props: { items: [], open: false } })
+    expect(wrapper.find('section').exists()).toBe(false)
+    await wrapper.setProps({
+      items: [queueItem('done', 0, { status: 'succeeded', phase: 'finished' })],
+    })
+    expect(wrapper.find('section').exists()).toBe(false)
+    await wrapper.setProps({ open: true })
+    expect(wrapper.get('[data-queue-item="done"]').text()).toContain('已加载')
+    await wrapper.setProps({ items: [] })
+    expect(wrapper.text()).toContain('暂无加载任务')
+  })
+
+  it('retains a collapsed entry for active work and successful imports with warnings', async () => {
+    const wrapper = mount(ModelLoadQueuePanel, {
+      props: { items: [queueItem('active', 0)], open: false },
+    })
+    expect(wrapper.get('button[name="toggle-queue"]').text()).toContain('1 项处理中')
+    await wrapper.setProps({
+      items: [queueItem('warning', 0, {
+        status: 'succeeded', phase: 'finished',
+        warnings: [{ code: 'TEST_WARNING', message: '模型含未支持的属性' }],
+      })],
+    })
+    expect(wrapper.get('.is-warning').text()).toBe('1 项有警告')
+    await wrapper.get('button[name="toggle-queue"]').trigger('click')
+    expect(wrapper.emitted('toggle')).toHaveLength(1)
+    await wrapper.setProps({ open: true })
+    expect(wrapper.get('details').text()).toContain('模型含未支持的属性')
+  })
+
   function missingItem(): LoadQueueItemDto {
     return queueItem('missing', 0, {
       status: 'failed',

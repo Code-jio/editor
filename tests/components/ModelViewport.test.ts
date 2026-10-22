@@ -223,7 +223,7 @@ describe('ModelViewport', () => {
       '拖入模型',
     )
     expect(wrapper.get('[data-testid="viewport-empty-state"]').text()).toContain(
-      'GLB · glTF · FBX · OBJ',
+      '模型、纹理和配套 JSON 可一起拖入',
     )
     expect(wrapper.find('[role="alert"]').exists()).toBe(false)
 

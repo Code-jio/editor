@@ -24,7 +24,7 @@ async function applyValue(page: Page, revision: number): Promise<void> {
     JSON.stringify({ historyRevision: revision, part: { id: 7 } }),
   )
   await page.locator('[data-testid="apply"]').click()
-  await expect(page.locator('.action-status')).toContainText('No unapplied changes')
+  await expect(page.locator('.action-status')).toHaveCount(0)
   await expect(page.getByTestId('apply')).toBeDisabled()
 }
 

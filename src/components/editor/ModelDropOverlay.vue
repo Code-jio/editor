@@ -41,25 +41,62 @@ function handleFiles(event: Event): void {
     :aria-hidden="active || !hasModels ? undefined : 'true'"
   >
     <div class="model-drop-overlay__target">
-      <span
-        class="model-drop-overlay__glyph"
+      <svg
+        class="model-drop-overlay__illustration"
+        viewBox="0 0 128 128"
+        fill="none"
         aria-hidden="true"
-      >＋</span>
+      >
+        <path
+          d="M64 9 111 36v55L64 119 17 91V36Z"
+          stroke="currentColor"
+          stroke-opacity=".25"
+          stroke-dasharray="3 5"
+        />
+        <path
+          d="m64 26 32 18v39L64 102 32 83V44Z"
+          fill="#303832"
+          stroke="currentColor"
+          stroke-width="1.5"
+        />
+        <path
+          d="m32 44 32 19 32-19M64 63v39"
+          stroke="currentColor"
+          stroke-width="1.5"
+        />
+        <path
+          d="m64 26 32 18-32 19-32-19Z"
+          fill="currentColor"
+          fill-opacity=".12"
+        />
+        <path
+          d="M10 64H0m128 0h-10M64 0v9m0 110v9"
+          stroke="#a8b2aa"
+          stroke-opacity=".45"
+        />
+        <circle
+          cx="64"
+          cy="63"
+          r="3"
+          fill="currentColor"
+        />
+      </svg>
       <strong>
-        {{ active ? '释放文件以追加到加载队列' : '拖入模型与依赖文件' }}
+        {{ active ? '松开以加载文件' : '拖入模型' }}
       </strong>
-      <span>支持常见模型、CAD 与 PCD、XYZ、PTS、LAS / LAZ 点云；模型、纹理与配套 JSON 可一起选择</span>
+      <span>模型、纹理和配套 JSON 可一起选择</span>
       <label
         v-if="!active && !hasModels"
         class="model-drop-overlay__picker"
         :class="{ 'is-disabled': disabled }"
       >
-        选择多个文件
+        <span aria-hidden="true">＋</span> 选择文件
         <input
           type="file"
           multiple
           :accept="MODEL_FILE_ACCEPT"
           :disabled="disabled"
+          aria-label="选择文件"
           @change="handleFiles"
         >
       </label>

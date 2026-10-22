@@ -77,6 +77,14 @@ const failedCount = computed(() =>
   props.items.filter((item) => item.status === 'failed').length,
 )
 
+const warningCount = computed(() =>
+  props.items.filter((item) => item.warnings.length > 0).length,
+)
+
+const visible = computed(() =>
+  props.open || runningCount.value > 0 || failedCount.value > 0 || warningCount.value > 0,
+)
+
 const statusLabels: Record<QueueItemStatus, string> = {
   queued: '等待中',
   loading: '加载中',
@@ -121,6 +129,7 @@ function progressPercent(item: LoadQueueItemDto): number | null {
 
 <template>
   <section
+    v-if="visible"
     class="model-load-queue"
     aria-labelledby="load-queue-title"
   >
@@ -157,6 +166,12 @@ function progressPercent(item: LoadQueueItemDto): number | null {
         >
           {{ failedCount }} 项失败
         </span>
+        <span
+          v-if="warningCount > 0"
+          class="is-warning"
+        >
+          {{ warningCount }} 项有警告
+        </span>
         <span aria-hidden="true">{{ open ? '⌄' : '⌃' }}</span>
       </span>
     </button>
@@ -170,7 +185,7 @@ function progressPercent(item: LoadQueueItemDto): number | null {
         v-if="orderedItems.length === 0"
         class="model-load-queue__empty"
       >
-        队列为空。拖入模型文件后，主模型会按稳定顺序逐项加载。
+        暂无加载任务
       </p>
 
       <ol
@@ -286,7 +301,7 @@ function progressPercent(item: LoadQueueItemDto): number | null {
 </template>
 
 <style scoped>
-.model-load-queue__file-input {
-  display: none;
+.model-load-queue__metrics .is-warning {
+  color: var(--editor-accent, #b94925);
 }
 </style>

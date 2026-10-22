@@ -117,6 +117,62 @@ function latestDraft(wrapper: VueWrapper): JsonObject {
 }
 
 describe('UserDataInspector', () => {
+  it('reveals object details on demand and closes them on Escape or a new selection', async () => {
+    const wrapper = mountInspector({
+      selection: { ...selection, objectType: 'Points' },
+    })
+    const toggle = wrapper.get('button[aria-label="对象详情"]')
+
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.find('.object-details').exists()).toBe(false)
+    expect(wrapper.find('.action-status').exists()).toBe(false)
+    ;(toggle.element as HTMLButtonElement).focus()
+    await toggle.trigger('click')
+
+    const details = wrapper.get('.object-details')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(toggle.attributes('aria-controls')).toBe(details.attributes('id'))
+    expect(details.text()).toContain(selection.hierarchyPath)
+    expect(details.text()).toContain('逐点数据')
+
+    await toggle.trigger('keydown', { key: 'Escape' })
+    expect(wrapper.find('.object-details').exists()).toBe(false)
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(document.activeElement).toBe(toggle.element)
+
+    await toggle.trigger('click')
+    await wrapper.setProps({
+      selection: {
+        ...selection,
+        uuid: 'object-2' as SelectedObjectDto['uuid'],
+        hierarchyPath: 'machine.glb / Other object',
+      },
+    })
+    expect(wrapper.find('.object-details').exists()).toBe(false)
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(wrapper.emitted('update:draft')).toBeUndefined()
+  })
+
+  it('shows pending edits and validation at the actions while keeping details collapsed', async () => {
+    const wrapper = mountInspector({ mode: 'json' })
+    const editor = wrapper.get('[data-testid="json-editor"]')
+    expect(wrapper.find('.action-status').exists()).toBe(false)
+
+    await editor.setValue('{"label":"Changed"}')
+    expect(wrapper.findAll('.action-status')).toHaveLength(1)
+    expect(wrapper.get('[data-testid="apply"]').attributes('disabled')).toBeUndefined()
+
+    await editor.setValue('{')
+    expect(wrapper.findAll('.action-status')).toHaveLength(1)
+    expect(wrapper.get('[data-testid="apply"]').attributes('disabled')).toBeDefined()
+    expect(wrapper.find('[role="alert"]').exists()).toBe(true)
+    expect(wrapper.find('.object-details').exists()).toBe(false)
+
+    await wrapper.get('[data-testid="cancel"]').trigger('click')
+    expect(wrapper.emitted('cancel')).toHaveLength(1)
+    expect(wrapper.find('.action-status').exists()).toBe(false)
+  })
+
   it('edits scalars with typed controls and arrays or objects with local JSON', async () => {
     const draft: JsonObject = {
       title: 'Motor',
@@ -189,7 +245,7 @@ describe('UserDataInspector', () => {
     await rowByKey(wrapper, 'second')
       .find('[data-testid="field-key"]')
       .setValue('primary')
-    expect(wrapper.text()).toContain('Field names must be unique')
+    expect(wrapper.text()).toContain('字段名不能重复')
     expect(wrapper.emitted('update:draft')).toHaveLength(updateCount)
 
     await rowById(wrapper, secondId)
@@ -225,7 +281,7 @@ describe('UserDataInspector', () => {
       (wrapper.find('[data-testid="json-editor"]').element as HTMLTextAreaElement)
         .value,
     ).toBe(invalidText)
-    expect(wrapper.text()).toContain('Invalid JSON')
+    expect(wrapper.text()).toContain('JSON 格式无效')
     expect(wrapper.find('[data-testid="apply"]').attributes()).toHaveProperty(
       'disabled',
     )
@@ -297,8 +353,8 @@ describe('UserDataInspector', () => {
       jsonText: '',
     })
 
-    expect(virtualRoot.text()).toContain('Scene root')
-    expect(virtualRoot.text()).toContain('read-only')
+    expect(virtualRoot.text()).toContain('场景根节点')
+    expect(virtualRoot.text()).toContain('只读')
     expect(virtualRoot.find('[data-testid="form-editor"]').exists()).toBe(false)
     expect(virtualRoot.find('[data-testid="json-editor"]').exists()).toBe(false)
     expect(virtualRoot.find('[data-testid="apply"]').exists()).toBe(false)
@@ -309,7 +365,7 @@ describe('UserDataInspector', () => {
       baseline: null,
       jsonText: '',
     })
-    expect(noSelection.text()).toContain('Select an object')
+    expect(noSelection.text()).toContain('选择一个对象')
   })
 
   it('explains the reserved gltfExtensions semantics without blocking ordinary metadata edits', () => {
@@ -334,7 +390,9 @@ describe('UserDataInspector', () => {
 
     const note = wrapper.find('[data-testid="gltf-extensions-note"]')
     expect(note.exists()).toBe(true)
-    expect(note.text()).toContain('not authored as a glTF extension')
+    expect(note.isVisible()).toBe(true)
+    expect(wrapper.find('.object-details').exists()).toBe(false)
+    expect(note.text()).toContain('不会被写入为 glTF 扩展')
     expect(wrapper.find('[data-testid="form-editor"]').exists()).toBe(true)
   })
 
@@ -350,11 +408,11 @@ describe('UserDataInspector', () => {
     const updateCount = wrapper.emitted('update:draft')?.length ?? 0
 
     await number.setValue('Infinity')
-    expect(wrapper.text()).toContain('finite number')
+    expect(wrapper.text()).toContain('有限数值')
     expect(wrapper.emitted('update:draft') ?? []).toHaveLength(updateCount)
 
     await number.setValue('NaN')
-    expect(wrapper.text()).toContain('finite number')
+    expect(wrapper.text()).toContain('有限数值')
     expect(wrapper.emitted('update:draft') ?? []).toHaveLength(updateCount)
 
     await number.setValue('-0')
@@ -619,7 +677,7 @@ describe('UserDataInspector', () => {
       baseline: { name: 'b' },
       dirty: false,
     })
-    expect(wrapper.text()).toContain('No unapplied changes.')
+    expect(wrapper.find('.action-status').exists()).toBe(false)
   })
 
   it('exposes labeled tabs, fields, errors, and a non-spellchecked JSON editor', async () => {
@@ -635,10 +693,10 @@ describe('UserDataInspector', () => {
     const jsonTab = wrapper.find('[data-mode="json"]')
     const textarea = wrapper.find('[data-testid="json-editor"]')
 
-    expect(tabs.attributes('aria-label')).toBe('Metadata editor mode')
+    expect(tabs.attributes('aria-label')).toBe('属性编辑方式')
     expect(jsonTab.attributes('role')).toBe('tab')
     expect(jsonTab.attributes('aria-selected')).toBe('true')
-    expect(textarea.attributes('aria-label')).toBe('userData JSON')
+    expect(textarea.attributes('aria-label')).toBe('JSON 源代码')
     expect(textarea.attributes('spellcheck')).toBe('false')
 
     await textarea.trigger('input')
@@ -701,7 +759,7 @@ describe('UserDataInspector', () => {
     expect(wrapper.find('[data-testid="apply"]').attributes()).toHaveProperty(
       'disabled',
     )
-    expect(wrapper.text()).toContain('No unapplied changes.')
+    expect(wrapper.find('.action-status').exists()).toBe(false)
   })
 
   it('rejects an older local form acknowledgement that reaches the Store after a newer edit', async () => {
@@ -953,7 +1011,7 @@ describe('UserDataInspector', () => {
         '[data-testid="scalar-string"]',
       ).element as HTMLInputElement).value,
     ).toBe('b')
-    expect(wrapper.text()).toContain('No unapplied changes.')
+    expect(wrapper.find('.action-status').exists()).toBe(false)
 
     const jsonWrapper = mountInspector({
       mode: 'json',
@@ -993,7 +1051,7 @@ describe('UserDataInspector', () => {
       (jsonWrapper.find('[data-testid="json-editor"]')
         .element as HTMLTextAreaElement).value,
     ).toBe('{"name":"b"}')
-    expect(jsonWrapper.text()).toContain('No unapplied changes.')
+    expect(jsonWrapper.find('.action-status').exists()).toBe(false)
   })
 
   it('bounds large acknowledgement histories and evicts them after the latest acknowledgement', async () => {
@@ -1100,7 +1158,7 @@ describe('UserDataInspector', () => {
       expect.arrayContaining([
         expect.objectContaining({
           severity: 'error',
-          message: expect.stringContaining('Invalid JSON value'),
+          message: expect.stringContaining('JSON 字段值无效'),
         }),
       ]),
       expect.objectContaining({
@@ -1151,7 +1209,7 @@ describe('UserDataInspector', () => {
     expect(wrapper.find('[data-testid="apply"]').attributes()).not.toHaveProperty(
       'disabled',
     )
-    expect(wrapper.text()).not.toContain('Invalid JSON value')
+    expect(wrapper.text()).not.toContain('JSON 字段值无效')
   })
 
   it('moves roving-tab focus only after the parent confirms the requested mode', async () => {

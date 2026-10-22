@@ -51,7 +51,7 @@ export const EDITOR_AXES_HELPER_NAME = 'editor-axes-helper'
 
 const MODEL_LAYER = 0
 const HELPER_LAYER = 1
-const VIEWPORT_BACKGROUND = 0x0c141b
+const VIEWPORT_BACKGROUND = 0x242927
 const HEMISPHERE_SKY_COLOR = 0xddeeff
 const HEMISPHERE_GROUND_COLOR = 0x253541
 const HEMISPHERE_INTENSITY = 1.6
@@ -293,6 +293,8 @@ export class EditorEngine {
   private readonly gridHelper = new THREE.GridHelper(
     GRID_SIZE,
     GRID_DIVISIONS,
+    0x7a8980,
+    0x52635a,
   )
   private readonly axesHelper = new THREE.AxesHelper(AXES_SIZE)
   private readonly models = new Map<ModelId, ModelRecord>()
@@ -358,6 +360,14 @@ export class EditorEngine {
     this.helperLayer.layers.set(HELPER_LAYER)
     this.gridHelper.name = EDITOR_GRID_HELPER_NAME
     this.axesHelper.name = EDITOR_AXES_HELPER_NAME
+    const gridMaterial = this.gridHelper.material as THREE.LineBasicMaterial
+    gridMaterial.transparent = true
+    gridMaterial.opacity = 0.46
+    gridMaterial.depthWrite = false
+    gridMaterial.toneMapped = false
+    this.axesHelper.setColors(0xc87969, 0x92b783, 0x7b9eb9)
+    const axesMaterial = this.axesHelper.material as THREE.LineBasicMaterial
+    axesMaterial.toneMapped = false
     this.helperLayer.add(this.gridHelper, this.axesHelper)
     this.scene.background = new THREE.Color(VIEWPORT_BACKGROUND)
 

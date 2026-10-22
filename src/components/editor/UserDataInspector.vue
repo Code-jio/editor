@@ -47,7 +47,11 @@ const switchBlocked = ref(false)
 const editResetGeneration = ref(0)
 const formTab = ref<HTMLButtonElement | null>(null)
 const jsonTab = ref<HTMLButtonElement | null>(null)
+const objectDetailsButton = ref<HTMLButtonElement | null>(null)
+const objectDetailsOpen = ref(false)
 const inspectorTitleId = `${useId()}-user-data-title`
+const objectDetailsId = `${useId()}-object-details`
+
 let latestLocalDraft: JsonObject | null = null
 let activeDraftRevision = props.draftRevision
 let focusRequestSequence = 0
@@ -248,7 +252,13 @@ function cancelDraft(): void {
   emit('cancel')
 }
 
+function closeObjectDetails(): void {
+  objectDetailsOpen.value = false
+  objectDetailsButton.value?.focus()
+}
+
 watch(selectionKey, () => {
+  objectDetailsOpen.value = false
   activeDraftRevision = props.draftRevision
   locallyChanged.value = false
   localIssues.value = []
@@ -338,14 +348,9 @@ watch(
     :aria-labelledby="inspectorTitleId"
   >
     <header class="inspector-header">
-      <div>
-        <p class="eyebrow">
-          Object metadata
-        </p>
-        <h2 :id="inspectorTitleId">
-          userData inspector
-        </h2>
-      </div>
+      <h2 :id="inspectorTitleId">
+        属性
+      </h2>
       <span
         v-if="selection !== null && !isVirtualRoot"
         class="object-type"
@@ -359,8 +364,7 @@ watch(
       class="readonly-state"
       aria-live="polite"
     >
-      <strong>Scene root</strong>
-      <p>The workspace root is read-only. Select a model object to edit metadata.</p>
+      <p>场景根节点只读，请选择模型中的对象。</p>
     </section>
 
     <section
@@ -368,153 +372,175 @@ watch(
       class="readonly-state"
       aria-live="polite"
     >
-      <strong>Select an object</strong>
-      <p>Choose a model node in the tree to inspect its userData.</p>
+      <p>选择一个对象以编辑属性。</p>
     </section>
 
     <template v-else>
-      <section
-        class="selection-summary"
-        aria-label="Selected object"
-      >
-        <div>
-          <strong>{{ selection.name || 'Unnamed object' }}</strong>
-          <span>{{ selection.hierarchyPath }}</span>
+      <div class="inspector-body">
+        <section
+          class="selection-summary"
+          aria-label="当前对象"
+        >
+          <div class="selection-summary__identity">
+            <strong :title="selection.name || '未命名对象'">{{ selection.name || '未命名对象' }}</strong>
+            <button
+              ref="objectDetailsButton"
+              type="button"
+              class="object-details-toggle"
+              aria-label="对象详情"
+              :aria-expanded="objectDetailsOpen"
+              :aria-controls="objectDetailsId"
+              @click="objectDetailsOpen = !objectDetailsOpen"
+              @keydown.esc="closeObjectDetails"
+            >
+              详情
+            </button>
+          </div>
+          <div
+            v-if="objectDetailsOpen"
+            :id="objectDetailsId"
+            class="object-details"
+            @keydown.esc="closeObjectDetails"
+          >
+            <dl>
+              <dt>对象路径</dt>
+              <dd>{{ selection.hierarchyPath }}</dd>
+            </dl>
+            <p v-if="selection.objectType === 'Points'">
+              此处编辑整份点云的业务属性。强度、分类等逐点数据单独保存，并随 GLB 导出。
+            </p>
+          </div>
+        </section>
+
+        <div
+          class="mode-tabs"
+          role="tablist"
+          aria-label="属性编辑方式"
+        >
+          <button
+            id="metadata-form-tab"
+            ref="formTab"
+            type="button"
+            role="tab"
+            aria-label="表单"
+            data-mode="form"
+            aria-controls="metadata-form-panel"
+            :aria-selected="mode === 'form'"
+            :tabindex="mode === 'form' ? 0 : -1"
+            :disabled="disabled"
+            @click="requestMode('form')"
+            @keydown="handleModeKeydown($event, 'form')"
+          >
+            表单
+          </button>
+          <button
+            id="metadata-json-tab"
+            ref="jsonTab"
+            type="button"
+            role="tab"
+            aria-label="JSON"
+            data-mode="json"
+            aria-controls="metadata-json-panel"
+            :aria-selected="mode === 'json'"
+            :tabindex="mode === 'json' ? 0 : -1"
+            :disabled="disabled"
+            @click="requestMode('json')"
+            @keydown="handleModeKeydown($event, 'json')"
+          >
+            JSON
+          </button>
         </div>
-        <span :class="['draft-status', { changed: dirty || locallyChanged }]">
-          {{ dirty || locallyChanged ? 'Draft changed' : 'Saved state' }}
-        </span>
-      </section>
 
-      <p v-if="selection.objectType === 'Points'">
-        此处编辑整份点云的业务属性。强度、分类等逐点数据单独保存，并随 GLB 导出。
-      </p>
-
-      <div
-        class="mode-tabs"
-        role="tablist"
-        aria-label="Metadata editor mode"
-      >
-        <button
-          id="metadata-form-tab"
-          ref="formTab"
-          type="button"
-          role="tab"
-          data-mode="form"
-          aria-controls="metadata-form-panel"
-          :aria-selected="mode === 'form'"
-          :tabindex="mode === 'form' ? 0 : -1"
-          :disabled="disabled"
-          @click="requestMode('form')"
-          @keydown="handleModeKeydown($event, 'form')"
+        <p
+          v-if="switchBlocked"
+          class="switch-error"
+          role="alert"
         >
-          Form
-        </button>
-        <button
-          id="metadata-json-tab"
-          ref="jsonTab"
-          type="button"
-          role="tab"
-          data-mode="json"
-          aria-controls="metadata-json-panel"
-          :aria-selected="mode === 'json'"
-          :tabindex="mode === 'json' ? 0 : -1"
-          :disabled="disabled"
-          @click="requestMode('json')"
-          @keydown="handleModeKeydown($event, 'json')"
-        >
-          JSON
-        </button>
-      </div>
-
-      <p
-        v-if="switchBlocked"
-        class="switch-error"
-        role="alert"
-      >
-        Repair or cancel the invalid metadata before switching editor modes.
-      </p>
-
-      <section
-        v-if="hasGltfExtensions"
-        class="extension-note"
-        data-testid="gltf-extensions-note"
-        aria-label="glTF extension metadata note"
-      >
-        <strong>Reserved exporter metadata</strong>
-        <p>
-          This value is preserved as metadata, but it is not authored as a glTF
-          extension by this editor. Export preflight may report it.
+          请修正无效的属性，或取消当前更改后再切换编辑方式。
         </p>
-      </section>
 
-      <section
-        v-if="mode === 'form'"
-        id="metadata-form-panel"
-        role="tabpanel"
-        aria-labelledby="metadata-form-tab"
-      >
-        <UserDataFormEditor
-          :model-value="editableDraft"
-          :selection-key="selectionKey"
-          :reset-generation="editResetGeneration"
-          :sync-revision="draftRevision"
-          :readonly="disabled"
-          @change="handleFormChange"
-          @validation-change="handleValidation"
-        />
-      </section>
+        <section
+          v-if="hasGltfExtensions"
+          class="extension-note"
+          data-testid="gltf-extensions-note"
+          aria-label="glTF 扩展属性说明"
+        >
+          <strong>保留的导出属性</strong>
+          <p>
+            此字段会作为普通属性保留，不会被写入为 glTF 扩展。导出检查可能会提示这一区别。
+          </p>
+        </section>
 
-      <section
-        v-else
-        id="metadata-json-panel"
-        role="tabpanel"
-        aria-labelledby="metadata-json-tab"
-      >
-        <UserDataJsonEditor
-          :model-value="jsonText"
-          :selection-key="selectionKey"
-          :reset-generation="editResetGeneration"
-          :sync-revision="draftRevision"
-          :readonly="disabled"
-          @update:model-value="handleJsonText"
-          @change="handleJsonChange"
-          @validation-change="handleValidation"
-        />
-      </section>
+        <section
+          v-if="mode === 'form'"
+          id="metadata-form-panel"
+          class="metadata-editor-panel"
+          role="tabpanel"
+          aria-labelledby="metadata-form-tab"
+        >
+          <UserDataFormEditor
+            :model-value="editableDraft"
+            :selection-key="selectionKey"
+            :reset-generation="editResetGeneration"
+            :sync-revision="draftRevision"
+            :readonly="disabled"
+            @change="handleFormChange"
+            @validation-change="handleValidation"
+          />
+        </section>
+
+        <section
+          v-else
+          id="metadata-json-panel"
+          class="metadata-editor-panel metadata-editor-panel--json"
+          role="tabpanel"
+          aria-labelledby="metadata-json-tab"
+        >
+          <UserDataJsonEditor
+            :model-value="jsonText"
+            :selection-key="selectionKey"
+            :reset-generation="editResetGeneration"
+            :sync-revision="draftRevision"
+            :readonly="disabled"
+            @update:model-value="handleJsonText"
+            @change="handleJsonChange"
+            @validation-change="handleValidation"
+          />
+        </section>
+      </div>
 
       <footer class="action-bar">
         <p
+          v-if="hasBlockingIssue || dirty || locallyChanged"
           class="action-status"
           aria-live="polite"
         >
           <template v-if="hasBlockingIssue">
-            Resolve validation errors before applying.
+            请先修正错误，再应用更改。
           </template>
           <template v-else-if="dirty || locallyChanged">
-            Unapplied metadata changes.
-          </template>
-          <template v-else>
-            No unapplied changes.
+            未应用更改
           </template>
         </p>
         <button
           class="cancel-button"
+          aria-label="取消"
           data-testid="cancel"
           type="button"
           :disabled="disabled"
           @click="cancelDraft"
         >
-          Cancel
+          取消
         </button>
         <button
           class="apply-button"
+          :aria-label="applying ? '应用中…' : '应用更改'"
           data-testid="apply"
           type="button"
           :disabled="!canApply"
           @click="applyDraft"
         >
-          {{ applying ? 'Applying…' : 'Apply' }}
+          {{ applying ? '应用中…' : '应用更改' }}
         </button>
       </footer>
     </template>
@@ -523,210 +549,318 @@ watch(
 
 <style scoped>
 .inspector {
-  display: grid;
-  gap: 0.9rem;
+  display: flex;
+  flex-direction: column;
   min-width: 0;
-  padding: 1rem;
-  border: 1px solid #263947;
-  background: #0d151b;
-  color: #d9e7ef;
+  height: 100%;
+  overflow: hidden;
+  background: var(--editor-panel);
+  color: var(--editor-text);
   font-family: "IBM Plex Sans", sans-serif;
 }
 
 .inspector-header {
   display: flex;
-  align-items: flex-start;
+  flex: none;
+  align-items: center;
   justify-content: space-between;
-  gap: 1rem;
-  padding-bottom: 0.75rem;
-  border-bottom: 1px solid #263947;
-}
-
-.eyebrow {
-  margin: 0 0 0.2rem;
-  color: #35c7d7;
-  font: 0.66rem "IBM Plex Mono", monospace;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
+  gap: 12px;
+  min-height: 48px;
+  padding: 10px 16px;
+  border-bottom: 1px solid var(--editor-border);
 }
 
 .inspector h2 {
   margin: 0;
-  color: #f2f7fa;
-  font-size: 1rem;
+  font-size: 14px;
+  line-height: 1.4;
   font-weight: 600;
+  letter-spacing: 0.02em;
 }
 
 .object-type {
-  padding: 0.2rem 0.4rem;
-  border: 1px solid #365063;
-  color: #9bb1c0;
-  font: 0.65rem "IBM Plex Mono", monospace;
+  max-width: 115px;
+  overflow: hidden;
+  padding: 5px 8px;
+  border: 1px solid var(--editor-border);
+  border-radius: 5px;
+  background: var(--editor-bg);
+  color: var(--editor-text-muted);
+  font: 10px/1.4 "IBM Plex Mono", monospace;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .readonly-state {
-  padding: 1.1rem;
-  border: 1px dashed #365063;
-  background: #111a21;
-}
-
-.readonly-state strong {
-  color: #f2f7fa;
+  margin: 20px 16px;
 }
 
 .readonly-state p {
-  margin: 0.35rem 0 0;
-  color: #8fa5b6;
-  font-size: 0.78rem;
-  line-height: 1.5;
+  max-width: 260px;
+  margin: 0;
+  color: var(--editor-text-muted);
+  font-size: 12px;
+  line-height: 1.9;
+}
+
+.inspector-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  padding: 12px 16px 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
 }
 
 .selection-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
+  flex: none;
+  min-width: 0;
 }
 
-.selection-summary div {
-  display: grid;
-  gap: 0.15rem;
+.selection-summary__identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   min-width: 0;
 }
 
 .selection-summary strong {
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
-  color: #f2f7fa;
-  font-size: 0.86rem;
+  font-size: 14px;
+  font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.selection-summary span:not(.draft-status) {
-  overflow: hidden;
-  color: #8197a6;
-  font: 0.67rem "IBM Plex Mono", monospace;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.draft-status {
+.object-details-toggle {
   flex: none;
-  padding: 0.25rem 0.45rem;
-  border-left: 2px solid #4d6473;
-  color: #8fa5b6;
-  font-size: 0.68rem;
+  min-height: 32px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--editor-text-muted);
+  font-size: 12px;
+  cursor: pointer;
 }
 
-.draft-status.changed {
-  border-left-color: #e4b75c;
-  color: #e4b75c;
+.object-details-toggle:hover,
+.object-details-toggle[aria-expanded="true"] {
+  background: var(--editor-bg);
+  color: var(--editor-accent);
+}
+
+.object-details {
+  margin-top: 8px;
+  padding: 12px;
+  border: 1px solid var(--editor-border);
+  border-radius: 6px;
+  background: var(--editor-bg);
+  color: var(--editor-text-muted);
+  font-size: 12px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.object-details dl,
+.object-details dd {
+  margin: 0;
+}
+
+.object-details dd + dt {
+  margin-top: 10px;
+}
+
+.object-details dd {
+  margin-top: 4px;
+  color: var(--editor-text);
+  font-family: "IBM Plex Mono", monospace;
+}
+
+.object-details p {
+  margin: 12px 0 0;
 }
 
 .mode-tabs {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  border-bottom: 1px solid #365063;
+  flex: none;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--editor-border);
+  border-radius: 7px;
+  background: var(--editor-bg);
 }
 
 .mode-tabs button {
-  padding: 0.55rem 0.7rem;
-  border: 0;
-  border-bottom: 2px solid transparent;
+  min-height: 33px;
+  padding: 6px 12px;
+  border: 1px solid transparent;
+  border-radius: 4px;
   background: transparent;
-  color: #8fa5b6;
+  color: var(--editor-text-muted);
   cursor: pointer;
-  font: 0.74rem "IBM Plex Sans", sans-serif;
+  font: 12px "IBM Plex Sans", sans-serif;
 }
 
 .mode-tabs button[aria-selected="true"] {
-  border-bottom-color: #35c7d7;
-  color: #eaf7fa;
-  background: #13232b;
+  border-color: var(--editor-border);
+  background: var(--editor-panel);
+  color: var(--editor-text);
+  box-shadow: 0 1px 3px rgb(36 40 36 / 5%);
+}
+
+.mode-tabs button:hover:not(:disabled) {
+  color: var(--editor-accent);
 }
 
 .mode-tabs button:focus-visible {
-  outline: 2px solid #35c7d7;
-  outline-offset: -2px;
+  outline: 2px solid var(--editor-focus);
+  outline-offset: 1px;
 }
 
 .switch-error {
   margin: 0;
-  padding: 0.45rem 0.6rem;
-  border-left: 2px solid #ee6b69;
-  background: #211417;
-  color: #ff8e8c;
-  font-size: 0.73rem;
+  padding: 10px 12px;
+  border-left: 2px solid var(--editor-danger);
+  border-radius: 3px;
+  background: #fbebe7;
+  color: var(--editor-danger);
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .extension-note {
-  padding: 0.65rem 0.75rem;
-  border-left: 2px solid #e4b75c;
-  background: #201c12;
+  padding: 12px;
+  border: 1px solid #e9d8ae;
+  border-radius: 6px;
+  background: #faf3e3;
+  color: #7c6229;
 }
 
 .extension-note strong {
-  color: #f0ca79;
-  font-size: 0.75rem;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .extension-note p {
-  margin: 0.25rem 0 0;
-  color: #c9b887;
-  font-size: 0.72rem;
-  line-height: 1.45;
+  margin: 5px 0 0;
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.metadata-editor-panel {
+  min-width: 0;
+}
+
+.metadata-editor-panel--json {
+  display: flex;
+  flex: 1 0 260px;
+}
+
+.metadata-editor-panel--json :deep(.json-editor-panel) {
+  flex: 1;
 }
 
 .action-bar {
   display: grid;
-  grid-template-columns: 1fr auto auto;
-  gap: 0.5rem;
-  align-items: center;
-  padding-top: 0.8rem;
-  border-top: 1px solid #263947;
+  grid-template-columns: 1fr 1.4fr;
+  flex: none;
+  gap: 10px;
+  padding: 12px 16px;
+  border-top: 1px solid var(--editor-border);
+  background: var(--editor-panel);
 }
 
 .action-status {
-  margin: 0;
-  color: #8fa5b6;
-  font-size: 0.69rem;
+  grid-column: 1 / -1;
+  margin: 0 0 2px;
+  color: var(--editor-text-muted);
+  font-size: 11px;
+  line-height: 1.5;
 }
 
-.cancel-button,
-.apply-button {
-  min-width: 4.7rem;
-  min-height: 2rem;
-  border-radius: 2px;
+.cancel-button, .apply-button {
+  min-width: 0;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-radius: 5px;
   cursor: pointer;
-  font: 0.72rem "IBM Plex Sans", sans-serif;
+  font: 12px "IBM Plex Sans", sans-serif;
+  transition: background 120ms, border-color 120ms;
 }
 
 .cancel-button {
-  border: 1px solid #365063;
-  background: #18242d;
-  color: #c7d7e0;
+  border: 1px solid var(--editor-border-strong);
+  background: var(--editor-panel);
+  color: var(--editor-text);
+}
+
+.cancel-button:hover:not(:disabled) {
+  background: var(--editor-bg);
 }
 
 .apply-button {
-  border: 1px solid #35c7d7;
-  background: #16343a;
-  color: #e6fdff;
+  border: 1px solid var(--editor-accent);
+  background: var(--editor-accent);
+  color: #fffaf5;
 }
 
-.apply-button:disabled {
-  border-color: #344650;
-  background: #172127;
-  color: #647783;
+.apply-button:hover:not(:disabled) {
+  border-color: #983b1d;
+  background: #983b1d;
+}
+
+.cancel-button:disabled, .apply-button:disabled {
+  border-color: var(--editor-border);
+  background: var(--editor-panel-raised);
+  color: var(--editor-text-muted);
   cursor: not-allowed;
 }
 
-@media (max-width: 720px) {
-  .action-bar {
-    grid-template-columns: 1fr 1fr;
+@media (max-height: 700px) {
+  .inspector-header {
+    padding: 10px 14px;
   }
 
-  .action-status {
-    grid-column: 1 / -1;
+  .inspector h2 {
+    line-height: 1.3;
+  }
+
+  .inspector-body {
+    gap: 12px;
+    padding: 14px;
+  }
+
+  .mode-tabs button {
+    min-height: 28px;
+    padding: 4px 10px;
+  }
+
+  .action-bar {
+    gap: 7px;
+    padding: 10px 14px 12px;
+  }
+
+  .cancel-button,
+  .apply-button {
+    min-height: 32px;
+  }
+
+  .readonly-state {
+    margin: 18px 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cancel-button,
+  .apply-button {
+    transition: none;
   }
 }
 </style>

@@ -28,7 +28,7 @@ for (const source of sources) {
       { name: `${name}.userdata.json`, mimeType: 'application/json', buffer: Buffer.from(JSON.stringify({ assetId: 'SURVEY-42', business: { owner: '测绘组', reviewed: false } })) },
     ])
     await expect(page.locator('.editor-toolbar__brand small')).toHaveText('1 个模型', { timeout: 30_000 })
-    await expect(page.locator('.model-status-bar dt', { hasText: /^点$/u })).toBeVisible()
+    await expect(page.locator('.model-status-bar__primary-metrics dt', { hasText: /^点$/u })).toBeVisible()
     await page.locator('.scene-tree-node:not(.scene-tree-node--root)').first().click()
     await expect(page.locator('button[name="transform-translate"]')).toBeEnabled()
     await page.locator('[data-mode="json"]').click()
@@ -75,7 +75,7 @@ for (const source of sources) {
     await page.locator('[data-search-match="true"]').click()
     await page.locator('[data-mode="json"]').click()
     expect(JSON.parse(await editor.inputValue())).toMatchObject(changed)
-    await expect(page.locator('.model-status-bar dt', { hasText: /^点$/u })).toBeVisible()
+    await expect(page.locator('.model-status-bar__primary-metrics dt', { hasText: /^点$/u })).toBeVisible()
     expect(errors).toEqual([])
     expect(external).toEqual([])
   })

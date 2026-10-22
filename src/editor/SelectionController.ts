@@ -169,7 +169,7 @@ export class SelectionController {
       try {
         // Keep helper vertices near the origin: world-space Float32 vertices
         // lose small extents around large point-cloud coordinate offsets.
-        const helper = new THREE.Box3Helper(new THREE.Box3(), 0x35c9ff)
+        const helper = new THREE.Box3Helper(new THREE.Box3(), 0xdf946f)
         helper.name = SELECTION_HELPER_NAME
         helper.layers.set(HELPER_LAYER)
         this.helper = helper

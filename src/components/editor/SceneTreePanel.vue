@@ -614,19 +614,15 @@ onBeforeUnmount(() => {
     aria-labelledby="scene-tree-title"
   >
     <header class="scene-tree-panel__header">
-      <div>
-        <p class="scene-tree-panel__eyebrow">
-          OBJECT INDEX
-        </p>
-        <h2 id="scene-tree-title">
-          场景结构
-        </h2>
-      </div>
+      <h2 id="scene-tree-title">
+        场景
+      </h2>
       <output
         class="scene-tree-panel__count"
         aria-label="对象节点数量"
       >
         {{ objectNodeCount.toLocaleString('zh-CN') }}
+        <span>节点</span>
       </output>
     </header>
 
@@ -637,7 +633,22 @@ onBeforeUnmount(() => {
       clearable
       placeholder="名称 / 类型 / userData 键"
       @update:model-value="emit('update:search-query', String($event))"
-    />
+    >
+      <template #prefix>
+        <svg
+          viewBox="0 0 20 20"
+          aria-hidden="true"
+          class="scene-tree-panel__search-icon"
+        >
+          <circle
+            cx="8.5"
+            cy="8.5"
+            r="5.5"
+          />
+          <path d="m13 13 4 4" />
+        </svg>
+      </template>
+    </ElInput>
 
     <div class="scene-tree-panel__tree">
       <ElTreeV2
@@ -651,7 +662,7 @@ onBeforeUnmount(() => {
           children: 'children',
         }"
         :height="560"
-        :item-size="30"
+        :item-size="36"
         :default-expanded-keys="effectiveExpandedKeys"
         :current-node-key="selectedKey ?? undefined"
         :filter-method="filterVirtualNode"
@@ -685,52 +696,88 @@ onBeforeUnmount(() => {
             >
               层级 {{ getFlattenedDepth(data) }}
             </span>
-            <span class="scene-tree-node__type">
-              {{ data.kind === 'virtual-root' ? 'SCENE' : data.objectType }}
-            </span>
-            <span class="scene-tree-node__label">{{ data.label }}</span>
+            <svg
+              class="scene-tree-node__icon"
+              viewBox="0 0 20 20"
+              aria-hidden="true"
+            >
+              <path
+                v-if="data.kind === 'virtual-root'"
+                d="m10 2 8 4-8 4-8-4 8-4Zm-8 8 8 4 8-4M2 14l8 4 8-4"
+              />
+              <path
+                v-else
+                d="m10 2 7 4v8l-7 4-7-4V6l7-4Zm-7 4 7 4 7-4M10 10v8"
+              />
+            </svg>
+            <div class="scene-tree-node__body">
+              <span
+                class="scene-tree-node__label"
+                :title="data.kind === 'virtual-root' ? data.label : `${data.label} (${data.objectType})`"
+              >{{ data.label }}</span>
+              <span
+                v-if="data.kind === 'object'"
+                class="scene-tree-node__sr-only"
+              >{{ data.objectType }}</span>
+              <div
+                v-if="data.isModelRoot"
+                class="scene-tree-node__caption"
+              >
+                <span
+                  v-if="data.isModelRoot && data.sourceName"
+                  class="scene-tree-node__source"
+                  :title="data.sourceName"
+                >
+                  {{ data.sourceName }}
+                </span>
+                <span
+                  v-if="
+                    data.isModelRoot
+                      && data.sourceFormat
+                      && data.sourceByteLength !== undefined
+                      && data.modelStatistics
+                  "
+                  class="scene-tree-node__model-details"
+                  data-model-details
+                  tabindex="0"
+                  :aria-label="modelDetailsLabel(data)"
+                  :title="modelDetailsLabel(data)"
+                >
+                  {{ compactModelDetails(data) }}
+                </span>
+              </div>
+            </div>
             <span
-              v-if="data.kind === 'object'"
+              v-if="data.kind === 'object' && data.hasUserData"
               class="scene-tree-node__metadata"
               :class="{ 'is-populated': data.hasUserData }"
+              :title="'userData ' + data.userDataKeyCount"
             >
-              userData {{ data.userDataKeyCount }}
+              <span class="scene-tree-node__sr-only">userData</span>
+              {{ data.userDataKeyCount }}
             </span>
             <span
               v-if="data.isDirtyModel"
               class="scene-tree-node__dirty"
+              title="未导出"
             >
-              未导出
-            </span>
-            <span
-              v-if="data.isModelRoot && data.sourceName"
-              class="scene-tree-node__source"
-            >
-              {{ data.sourceName }}
-            </span>
-            <span
-              v-if="
-                data.isModelRoot
-                  && data.sourceFormat
-                  && data.sourceByteLength !== undefined
-                  && data.modelStatistics
-              "
-              class="scene-tree-node__model-details"
-              data-model-details
-              tabindex="0"
-              :aria-label="modelDetailsLabel(data)"
-              :title="modelDetailsLabel(data)"
-            >
-              {{ compactModelDetails(data) }}
+              <span class="scene-tree-node__sr-only">未导出</span>
             </span>
             <button
               v-if="data.isModelRoot && data.modelId"
               type="button"
               class="scene-tree-node__export"
-              :aria-label="`导出模型 ${data.label}`"
+              :aria-label="'导出模型 ' + data.label"
+              title="导出模型"
               @click.stop="handleExportModel(data)"
             >
-              导出
+              <svg
+                viewBox="0 0 20 20"
+                aria-hidden="true"
+              >
+                <path d="M10 3v9m-3-3 3 3 3-3M4 12v4h12v-4" />
+              </svg>
+              <span class="scene-tree-node__sr-only">导出</span>
             </button>
           </div>
         </template>
@@ -767,69 +814,110 @@ onBeforeUnmount(() => {
             :data-search-visible="isSearchVisible(data)"
             :data-search-match="isSearchMatch(data)"
           >
-            <span class="scene-tree-node__type">
-              {{ data.kind === 'virtual-root' ? 'SCENE' : data.objectType }}
-            </span>
-            <span class="scene-tree-node__label">{{ data.label }}</span>
+            <svg
+              class="scene-tree-node__icon"
+              viewBox="0 0 20 20"
+              aria-hidden="true"
+            >
+              <path
+                v-if="data.kind === 'virtual-root'"
+                d="m10 2 8 4-8 4-8-4 8-4Zm-8 8 8 4 8-4M2 14l8 4 8-4"
+              />
+              <path
+                v-else
+                d="m10 2 7 4v8l-7 4-7-4V6l7-4Zm-7 4 7 4 7-4M10 10v8"
+              />
+            </svg>
+            <div class="scene-tree-node__body">
+              <span
+                class="scene-tree-node__label"
+                :title="data.kind === 'virtual-root' ? data.label : `${data.label} (${data.objectType})`"
+              >{{ data.label }}</span>
+              <span
+                v-if="data.kind === 'object'"
+                class="scene-tree-node__sr-only"
+              >{{ data.objectType }}</span>
+              <div
+                v-if="data.isModelRoot"
+                class="scene-tree-node__caption"
+              >
+                <span
+                  v-if="data.isModelRoot && data.sourceName"
+                  class="scene-tree-node__source"
+                  :title="data.sourceName"
+                >
+                  {{ data.sourceName }}
+                </span>
+                <span
+                  v-if="
+                    data.isModelRoot
+                      && data.sourceFormat
+                      && data.sourceByteLength !== undefined
+                      && data.modelStatistics
+                  "
+                  class="scene-tree-node__model-details"
+                  data-model-details
+                  tabindex="0"
+                  :aria-label="modelDetailsLabel(data)"
+                  :title="modelDetailsLabel(data)"
+                >
+                  {{ compactModelDetails(data) }}
+                </span>
+              </div>
+            </div>
             <span
-              v-if="data.kind === 'object'"
+              v-if="data.kind === 'object' && data.hasUserData"
               class="scene-tree-node__metadata"
               :class="{ 'is-populated': data.hasUserData }"
+              :title="'userData ' + data.userDataKeyCount"
             >
-              userData {{ data.userDataKeyCount }}
+              <span class="scene-tree-node__sr-only">userData</span>
+              {{ data.userDataKeyCount }}
             </span>
             <span
               v-if="data.isDirtyModel"
               class="scene-tree-node__dirty"
+              title="未导出"
             >
-              未导出
-            </span>
-            <span
-              v-if="data.isModelRoot && data.sourceName"
-              class="scene-tree-node__source"
-            >
-              {{ data.sourceName }}
-            </span>
-            <span
-              v-if="
-                data.isModelRoot
-                  && data.sourceFormat
-                  && data.sourceByteLength !== undefined
-                  && data.modelStatistics
-              "
-              class="scene-tree-node__model-details"
-              data-model-details
-              tabindex="0"
-              :aria-label="modelDetailsLabel(data)"
-              :title="modelDetailsLabel(data)"
-            >
-              {{ compactModelDetails(data) }}
+              <span class="scene-tree-node__sr-only">未导出</span>
             </span>
             <button
               v-if="data.isModelRoot && data.modelId"
               type="button"
               class="scene-tree-node__export"
-              :aria-label="`导出模型 ${data.label}`"
+              :aria-label="'导出模型 ' + data.label"
+              title="导出模型"
               @click.stop="handleExportModel(data)"
             >
-              导出
+              <svg
+                viewBox="0 0 20 20"
+                aria-hidden="true"
+              >
+                <path d="M10 3v9m-3-3 3 3 3-3M4 12v4h12v-4" />
+              </svg>
+              <span class="scene-tree-node__sr-only">导出</span>
             </button>
           </div>
         </template>
       </ElTree>
+      <div
+        v-if="objectNodeCount === 0"
+        class="scene-tree-panel__empty"
+      >
+        <p>暂无模型</p>
+      </div>
     </div>
   </section>
 </template>
 
 <style scoped>
 .scene-tree-panel {
-  --tree-ink: var(--editor-text, #d8e2ea);
-  --tree-muted: var(--editor-text-muted, #718390);
-  --tree-panel: var(--editor-panel, #111820);
-  --tree-panel-deep: var(--editor-panel-deep, #0b1117);
-  --tree-line: var(--editor-border, #263540);
-  --tree-selection: var(--editor-selection, #35c6d0);
-  --tree-warning: var(--editor-warning, #e0a84d);
+  --tree-ink: var(--editor-text, #242824);
+  --tree-muted: var(--editor-text-muted, #70766f);
+  --tree-panel: var(--editor-panel, #fdfcf9);
+  --tree-line: var(--editor-border, #e1dfd7);
+  --tree-selection: var(--editor-accent, #b94925);
+  --tree-selection-soft: var(--editor-accent-soft, #f7e7de);
   display: grid;
   grid-template-rows: auto auto minmax(0, 1fr);
   min-height: 0;
@@ -841,49 +929,56 @@ onBeforeUnmount(() => {
 
 .scene-tree-panel__header {
   display: flex;
-  align-items: end;
+  align-items: center;
   justify-content: space-between;
-  min-height: 58px;
-  padding: 10px 12px 8px;
-  border-bottom: 1px solid var(--tree-line);
+  min-height: 48px;
+  padding: 10px 14px;
 }
 
-.scene-tree-panel__eyebrow,
 .scene-tree-panel__header h2 {
   margin: 0;
-}
-
-.scene-tree-panel__eyebrow {
-  color: var(--tree-muted);
-  font-family: "IBM Plex Mono", monospace;
-  font-size: 9px;
-  font-weight: 600;
-  letter-spacing: 0.16em;
-}
-
-.scene-tree-panel__header h2 {
-  margin-top: 2px;
   font-size: 14px;
   font-weight: 600;
-  letter-spacing: 0.04em;
+  letter-spacing: -0.03em;
 }
 
 .scene-tree-panel__count {
-  color: var(--tree-selection);
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  color: var(--tree-ink);
   font-family: "IBM Plex Mono", monospace;
   font-size: 12px;
+  letter-spacing: -0.05em;
+}
+
+.scene-tree-panel__count span {
+  color: var(--tree-muted);
+  font-family: "IBM Plex Sans", sans-serif;
+  font-size: 10px;
+  letter-spacing: 0;
 }
 
 .scene-tree-panel__search {
-  padding: 8px 10px;
-  background: var(--tree-panel-deep);
+  padding: 0 12px 10px;
   border-bottom: 1px solid var(--tree-line);
+}
+
+.scene-tree-panel__search-icon {
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.5;
+  stroke-linecap: round;
 }
 
 .scene-tree-panel__tree {
   min-height: 0;
   overflow: auto;
-  padding: 5px 4px 10px;
+  padding: 10px 8px 18px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--editor-border-strong, #c7cbc0) transparent;
 }
 
 .scene-tree-node {
@@ -892,144 +987,249 @@ onBeforeUnmount(() => {
   gap: 7px;
   min-width: 0;
   width: 100%;
-  height: 28px;
-  padding-right: 5px;
+  height: 36px;
+  padding-right: 7px;
   overflow: hidden;
   white-space: nowrap;
 }
 
-.scene-tree-node__type,
-.scene-tree-node__depth,
-.scene-tree-node__metadata,
-.scene-tree-node__dirty {
+.scene-tree-node__icon {
   flex: none;
-  font-family: "IBM Plex Mono", monospace;
-  font-size: 9px;
-  line-height: 16px;
-  letter-spacing: 0.04em;
+  width: 16px;
+  height: 16px;
+  color: var(--tree-muted);
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
-.scene-tree-node__depth {
-  color: var(--tree-muted);
-}
-
-.scene-tree-node__type {
-  min-width: 42px;
-  color: var(--tree-muted);
+.scene-tree-node__body {
+  flex: 1;
+  min-width: 38px;
 }
 
 .scene-tree-node__label {
-  min-width: 52px;
+  display: block;
   overflow: hidden;
   font-size: 12px;
+  font-weight: 500;
+  line-height: 18px;
   text-overflow: ellipsis;
 }
 
-.scene-tree-node__metadata {
-  color: var(--tree-muted);
-}
-
-.scene-tree-node__metadata.is-populated {
-  color: var(--tree-selection);
-}
-
-.scene-tree-node__dirty {
-  color: var(--tree-warning);
-}
-
-.scene-tree-node__source {
+.scene-tree-node__caption {
+  display: flex;
+  align-items: center;
+  gap: 7px;
   min-width: 0;
   overflow: hidden;
   color: var(--tree-muted);
   font-family: "IBM Plex Mono", monospace;
   font-size: 9px;
+  line-height: 14px;
+}
+
+.scene-tree-node__depth {
+  flex: none;
+  color: var(--tree-muted);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 9px;
+}
+
+.scene-tree-node__metadata {
+  flex: none;
+  padding: 2px 4px;
+  color: var(--tree-muted);
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 9px;
+  border-radius: 4px;
+}
+
+.scene-tree-node__metadata::before {
+  content: "{ } ";
+}
+
+.scene-tree-node__metadata.is-populated {
+  color: var(--tree-selection);
+  background: var(--tree-selection-soft);
+}
+
+.scene-tree-node__dirty {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  background: var(--tree-selection);
+  border-radius: 50%;
+}
+
+.scene-tree-node__source {
+  flex: 1;
+  min-width: 24px;
+  overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .scene-tree-node__model-details {
-  flex: none;
-  max-width: 112px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 90px;
   overflow: hidden;
-  color: var(--tree-muted);
-  font-family: "IBM Plex Mono", monospace;
-  font-size: 9px;
   text-overflow: ellipsis;
 }
 
 .scene-tree-node__model-details:focus-visible {
   color: var(--tree-ink);
-  outline: 1px solid var(--tree-selection);
+  outline: 2px solid var(--editor-focus, #b94925);
   outline-offset: 1px;
 }
 
 .scene-tree-node__export {
+  display: grid;
   flex: none;
-  margin-left: auto;
-  padding: 1px 5px;
-  color: var(--tree-selection);
-  font: inherit;
-  font-size: 10px;
+  place-items: center;
+  width: 25px;
+  height: 28px;
+  padding: 3px;
+  color: var(--tree-muted);
   background: transparent;
-  border: 1px solid color-mix(in srgb, var(--tree-selection) 40%, transparent);
-  border-radius: 2px;
+  border: 1px solid transparent;
+  border-radius: 5px;
   cursor: pointer;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.scene-tree-node__export svg {
+  width: 17px;
+  height: 17px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 
 .scene-tree-node__export:hover {
-  background: color-mix(in srgb, var(--tree-selection) 12%, transparent);
+  color: var(--tree-selection);
+  background: var(--tree-selection-soft);
 }
 
 .scene-tree-node__export:focus-visible {
-  outline: 2px solid var(--tree-selection);
+  outline: 2px solid var(--editor-focus, #b94925);
   outline-offset: 1px;
 }
 
 .scene-tree-node--root .scene-tree-node__label {
   font-weight: 600;
-  letter-spacing: 0.04em;
 }
 
+.scene-tree-node--root .scene-tree-node__icon,
 .scene-tree-node[data-search-match="true"] .scene-tree-node__label {
   color: var(--tree-selection);
 }
 
+.scene-tree-node__sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+
+.scene-tree-panel__empty {
+  display: grid;
+  justify-items: center;
+  padding: 24px 12px;
+  text-align: center;
+}
+
+.scene-tree-panel__empty p {
+  margin: 0;
+  color: var(--tree-muted);
+  font-size: 11px;
+  line-height: 1.8;
+}
+
 :deep(.el-input__wrapper) {
-  min-height: 30px;
-  background: #0d141b;
-  border-radius: 2px;
+  min-height: 36px;
+  padding: 0 10px;
+  background: var(--editor-bg, #f5f4f0);
+  border-radius: 6px;
   box-shadow: 0 0 0 1px var(--tree-line) inset;
+}
+
+:deep(.el-input__wrapper:hover) {
+  box-shadow: 0 0 0 1px var(--editor-border-strong, #c7cbc0) inset;
+}
+
+:deep(.el-input__wrapper.is-focus) {
+  box-shadow: 0 0 0 2px var(--editor-focus, #b94925) inset;
 }
 
 :deep(.el-input__inner) {
   color: var(--tree-ink);
   font-family: "IBM Plex Sans", sans-serif;
-  font-size: 12px;
+  font-size: 11px;
+}
+
+:deep(.el-input__inner::placeholder) {
+  color: var(--tree-muted);
+}
+
+:deep(.el-input__inner:focus-visible) {
+  /* The wrapper already draws the focus ring around the whole search field. */
+  outline: none;
+}
+
+:deep(.el-input__prefix) {
+  color: var(--tree-muted);
 }
 
 :deep(.el-tree),
 :deep(.el-tree-v2) {
   color: var(--tree-ink);
   background: transparent;
-  --el-tree-node-hover-bg-color: #18242d;
-  --el-fill-color-light: #18242d;
+  --el-tree-node-hover-bg-color: var(--editor-panel-raised, #eeeee7);
+  --el-fill-color-light: var(--editor-panel-raised, #eeeee7);
   --el-color-primary: var(--tree-selection);
 }
 
 :deep(.el-tree-node__content) {
-  min-width: max-content;
-  height: 30px;
+  min-width: 0;
+  height: 36px;
   border-left: 2px solid transparent;
+  border-radius: 5px;
+}
+
+:deep(.el-tree-node__expand-icon) {
+  padding: 5px;
+  color: var(--tree-muted);
+}
+
+:deep(.el-tree-node__expand-icon.is-leaf) {
+  color: transparent;
 }
 
 :deep(.el-tree--highlight-current .el-tree-node.is-current > .el-tree-node__content),
 :deep(.el-tree-v2__node.is-current) {
-  background: #173039;
+  background: var(--tree-selection-soft);
   border-left-color: var(--tree-selection);
 }
 
 @media (prefers-reduced-motion: reduce) {
   .scene-tree-node__export {
     transition: none;
+  }
+}
+
+@media (forced-colors: active) {
+  :deep(.el-input__wrapper.is-focus) {
+    outline: 2px solid Highlight;
   }
 }
 </style>

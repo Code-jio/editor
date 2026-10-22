@@ -101,12 +101,12 @@ function shouldAcceptSynchronizedValue(
 }
 
 function syntaxIssue(error: unknown): UserDataValidationIssue {
-  const detail = error instanceof Error ? error.message : 'Unknown parse error.'
+  const detail = error instanceof Error ? error.message : '未知解析错误。'
   return {
     path: '$',
     code: 'UNSUPPORTED_TYPE',
     severity: 'error',
-    message: `Invalid JSON: ${detail}`,
+    message: `JSON 格式无效： ${detail}`,
   }
 }
 
@@ -182,12 +182,12 @@ onMounted(() => {
 <template>
   <section
     class="json-editor-panel"
-    aria-label="userData JSON editor"
+    aria-label="自定义属性 JSON 编辑器"
   >
     <label
       class="json-label"
       :for="editorId"
-    >JSON document</label>
+    >JSON 源代码</label>
     <textarea
       :id="editorId"
       v-model="text"
@@ -195,7 +195,7 @@ onMounted(() => {
       data-testid="json-editor"
       rows="18"
       spellcheck="false"
-      aria-label="userData JSON"
+      aria-label="JSON 源代码"
       :aria-invalid="issues.some((issue) => issue.severity === 'error')"
       :aria-describedby="issues.length > 0 ? issueListId : undefined"
       :disabled="readonly"
@@ -206,7 +206,7 @@ onMounted(() => {
       v-if="issues.length > 0"
       :id="issueListId"
       class="issue-list"
-      aria-label="JSON issues"
+      aria-label="JSON 校验提示"
     >
       <li
         v-for="(validationIssue, index) in issues"
@@ -223,61 +223,81 @@ onMounted(() => {
 
 <style scoped>
 .json-editor-panel {
-  display: grid;
-  gap: 0.45rem;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 10px;
 }
 
 .json-label {
-  color: #8fa5b6;
-  font-size: 0.68rem;
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .json-editor {
+  flex: 1;
   width: 100%;
+  min-height: 220px;
+  height: auto;
   box-sizing: border-box;
-  padding: 0.75rem;
+  padding: 14px;
   resize: vertical;
-  border: 1px solid #365063;
-  border-radius: 2px;
-  background: #091116;
-  color: #d9e7ef;
-  caret-color: #35c7d7;
-  font: 0.78rem/1.55 "IBM Plex Mono", monospace;
+  border: 1px solid var(--editor-border-strong);
+  border-radius: 6px;
+  background: var(--editor-bg);
+  color: var(--editor-text);
+  caret-color: var(--editor-accent);
+  font: 12px/1.8 "IBM Plex Mono", monospace;
   tab-size: 2;
 }
 
 .json-editor:focus {
-  border-color: #35c7d7;
-  outline: 2px solid rgb(53 199 215 / 20%);
+  border-color: var(--editor-accent);
+  outline: 2px solid var(--editor-accent-soft);
   outline-offset: 1px;
 }
 
 .json-editor[aria-invalid="true"] {
-  border-color: #ee6b69;
+  border-color: var(--editor-danger);
 }
 
 .issue-list {
   display: grid;
-  gap: 0.25rem;
+  gap: 5px;
   margin: 0;
-  padding: 0.55rem 0.7rem 0.55rem 1.6rem;
-  border-left: 2px solid #ee6b69;
-  background: #211417;
-  font-size: 0.72rem;
+  padding: 10px 12px 10px 28px;
+  border-left: 2px solid var(--editor-danger);
+  border-radius: 4px;
+  background: #fbebe7;
+  font-size: 11px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
 .issue-list code {
-  margin-right: 0.35rem;
-  color: #c5afda;
+  margin-right: 5px;
+  color: var(--editor-text);
 }
 
 .issue-error {
-  color: #ff8e8c;
+  color: var(--editor-danger);
 }
 
 .issue-warning {
-  color: #e4b75c;
+  color: #7c6229;
+}
+@media (max-height: 700px) {
+  .json-editor-panel {
+    gap: 8px;
+  }
+
+  .json-editor {
+    min-height: 180px;
+    padding: 10px;
+  }
 }
 </style>

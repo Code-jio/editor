@@ -105,6 +105,12 @@ function reportInteractionError(error: unknown): void {
   }
 }
 
+function closeNavigationHelp(event: KeyboardEvent): void {
+  const details = event.currentTarget as HTMLDetailsElement
+  details.open = false
+  details.querySelector('summary')?.focus()
+}
+
 function syncTransformInteraction(): void {
   const port = ownedViewportPort
   if (port === undefined) {
@@ -254,7 +260,7 @@ onBeforeUnmount(() => {
       >!</span>
       <div>
         <p class="model-viewport__message-label">
-          WEBGL BLOCKED
+          无法显示模型
         </p>
         <strong>{{ visibleError }}</strong>
       </div>
@@ -271,16 +277,28 @@ onBeforeUnmount(() => {
         aria-hidden="true"
       />
       <div>
-        <p class="model-viewport__message-label">
-          LOCAL MODEL INTAKE
-        </p>
         <strong>拖入模型与依赖文件</strong>
-        <span>GLB · glTF · FBX · OBJ</span>
+        <span>模型、纹理和配套 JSON 可一起拖入</span>
       </div>
     </div>
 
-    <div class="model-viewport__corner model-viewport__corner--top" />
-    <div class="model-viewport__corner model-viewport__corner--bottom" />
+    <details
+      v-if="hasModels && visibleError === null"
+      class="model-viewport__help"
+      @keydown.esc.stop.prevent="closeNavigationHelp"
+    >
+      <summary
+        aria-label="视图操作帮助"
+        title="视图操作帮助"
+      >
+        ?
+      </summary>
+      <div class="model-viewport__help-content">
+        <span>拖动旋转</span>
+        <span>右键平移</span>
+        <span>滚轮缩放</span>
+      </div>
+    </details>
 
     <slot />
   </section>
@@ -294,9 +312,9 @@ onBeforeUnmount(() => {
     var(--editor-border, #263540) 36%,
     transparent
   );
-  --viewport-text: var(--editor-text, #d8e2ea);
-  --viewport-muted: var(--editor-text-muted, #718390);
-  --viewport-accent: var(--editor-selection, #35c6d0);
+  --viewport-text: var(--editor-viewport-text, #edf0e9);
+  --viewport-muted: var(--editor-viewport-muted, #a8b2aa);
+  --viewport-accent: #df946f;
   --viewport-danger: var(--editor-danger, #e05b5b);
   position: relative;
   min-width: 0;
@@ -332,11 +350,13 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: center;
   gap: 16px;
-  min-width: min(380px, calc(100% - 48px));
-  padding: 17px 19px;
-  background: rgb(10 15 20 / 88%);
-  border: 1px solid var(--editor-border, #263540);
-  box-shadow: 0 12px 32px rgb(0 0 0 / 38%);
+  box-sizing: border-box;
+  width: min(420px, calc(100% - 40px));
+  padding: 20px 22px;
+  background: #242927f5;
+  border: 1px solid #a8b2aa40;
+  border-radius: 8px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 24%);
   transform: translate(-50%, -50%);
   pointer-events: none;
 }
@@ -347,26 +367,28 @@ onBeforeUnmount(() => {
 }
 
 .model-viewport__message strong {
-  font-size: 14px;
+  font-size: 15px;
   font-weight: 600;
-  letter-spacing: 0.025em;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
 }
 
 .model-viewport__message div > span {
-  margin-top: 5px;
+  margin-top: 7px;
   color: var(--viewport-muted);
   font-family: "IBM Plex Mono", monospace;
-  font-size: 10px;
-  letter-spacing: 0.08em;
+  font-size: 11px;
+  line-height: 1.8;
+  letter-spacing: 0.025em;
 }
 
 .model-viewport__message-label {
-  margin: 0 0 4px;
+  margin: 0 0 6px;
   color: var(--viewport-accent);
   font-family: "IBM Plex Mono", monospace;
-  font-size: 9px;
+  font-size: 10px;
   font-weight: 600;
-  letter-spacing: 0.18em;
+  letter-spacing: 0.12em;
 }
 
 .model-viewport__message--error {
@@ -415,26 +437,48 @@ onBeforeUnmount(() => {
   transform: translate(-50%, -50%) rotate(90deg);
 }
 
-.model-viewport__corner {
+.model-viewport__help {
   position: absolute;
   z-index: 1;
-  width: 22px;
-  height: 22px;
-  pointer-events: none;
+  right: 12px;
+  bottom: 12px;
+  color: var(--viewport-text);
+  font-size: 12px;
 }
 
-.model-viewport__corner--top {
-  top: 14px;
-  right: 14px;
-  border-top: 1px solid var(--viewport-muted);
-  border-right: 1px solid var(--viewport-muted);
+.model-viewport__help summary {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  border: 1px solid #a8b2aa40;
+  border-radius: 50%;
+  background: #242927e6;
+  list-style: none;
+  cursor: pointer;
 }
 
-.model-viewport__corner--bottom {
-  bottom: 14px;
-  left: 14px;
-  border-bottom: 1px solid var(--viewport-muted);
-  border-left: 1px solid var(--viewport-muted);
+.model-viewport__help summary::-webkit-details-marker {
+  display: none;
+}
+
+.model-viewport__help summary:focus-visible {
+  outline: 2px solid var(--viewport-accent);
+  outline-offset: 3px;
+}
+
+.model-viewport__help-content {
+  position: absolute;
+  right: 0;
+  bottom: 38px;
+  display: grid;
+  gap: 8px;
+  width: max-content;
+  padding: 12px 16px;
+  border: 1px solid #a8b2aa38;
+  border-radius: 6px;
+  background: #242927;
+  white-space: nowrap;
 }
 
 .model-viewport--disabled {

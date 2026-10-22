@@ -164,7 +164,7 @@ async function expectModelCount(
 
 async function waitForQueueIdle(page: Page): Promise<void> {
   await expect(page.locator('.model-status-bar__state')).not.toContainText(
-    '队列处理中',
+    '处理中',
     { timeout: 20_000 },
   )
 }
@@ -266,7 +266,7 @@ async function addFormField(
   key: string,
   value: string,
 ): Promise<void> {
-  await page.getByRole('button', { name: 'Add field' }).click()
+  await page.getByRole('button', { name: '添加属性' }).click()
   const row = page.locator('[data-testid="field-row"]').last()
   await row.locator('[data-testid="field-key"]').fill(key)
   await row.locator('[data-testid="scalar-string"]').fill(value)
@@ -276,9 +276,8 @@ async function applyDraft(page: Page): Promise<void> {
   const apply = page.locator('[data-testid="apply"]')
   await expect(apply).toBeEnabled()
   await apply.click()
-  await expect(page.locator('.action-status')).toContainText(
-    'No unapplied changes',
-  )
+  await expect(page.locator('.action-status')).toHaveCount(0)
+  await expect(apply).toBeDisabled()
 }
 
 async function editJson(
@@ -401,9 +400,7 @@ test('1-6: loads four formats serially, isolates failure, retries at tail, appen
       'model.obj',
       'later.glb',
     ])
-    await expect(page.locator('.scene-tree-node__type').first()).toContainText(
-      'SCENE',
-    )
+    await expect(page.locator('.scene-tree-node--root .scene-tree-node__label')).toHaveText('场景')
     await expect(page.locator('.scene-tree-node__metadata').first())
       .toContainText('userData')
   })
@@ -471,7 +468,7 @@ test('7-8 and invalid-input isolation: synchronizes tree/viewport selection and 
 
     const editor = page.locator('[data-testid="json-editor"]')
     await editor.fill('{"childFlag":')
-    await expect(page.getByRole('alert')).toContainText('Invalid JSON')
+    await expect(page.getByRole('alert')).toContainText('JSON 格式无效')
 
     const rootNode = page.locator('.scene-tree-node').filter({
       has: page.locator('.scene-tree-node__source', {
@@ -690,7 +687,7 @@ test('12-14: active clear prevents stale resurrection, dependency failures stay 
     await page.reload()
     await dropFlatFixture(page, 'triangle.glb', 'slow.glb')
     await expect(page.locator('.model-status-bar__state')).toContainText(
-      '队列处理中',
+      '处理中',
     )
     await clearWorkspace(page)
     await page.evaluate(() => {
@@ -772,7 +769,7 @@ test('12-14: active clear prevents stale resurrection, dependency failures stay 
     await expect(page.getByRole('complementary', {
       name: 'userData 检查器',
     })).toBeVisible()
-    const formTab = page.getByRole('tab', { name: 'Form' })
+    const formTab = page.getByRole('tab', { name: '表单' })
     await formTab.focus()
     await formTab.press('End')
     await expect(page.getByRole('tab', { name: 'JSON' })).toHaveAttribute(
