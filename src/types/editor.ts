@@ -13,6 +13,11 @@ export type ObjectUuid = Brand<string, 'ObjectUuid'>
 
 export type TransformMode = 'translate' | 'rotate' | 'scale'
 
+export interface HistoryState {
+  readonly canUndo: boolean
+  readonly canRedo: boolean
+}
+
 export interface TransformSelectionState {
   readonly transformable: boolean
   readonly resettable: boolean
@@ -166,6 +171,8 @@ export interface EditorWarning {
 }
 
 export type EngineEvent =
+  | { type: 'history-changed' }
+  | { type: 'transform-interaction-changed'; dragging: boolean }
   | { type: 'model-added'; modelId: ModelId }
   | { type: 'model-removed'; modelId: ModelId }
   | { type: 'selection-rendered'; uuid: ObjectUuid | null }
@@ -258,6 +265,7 @@ export interface GlbExportService {
 export type DraftResolution = 'apply' | 'discard' | 'cancel'
 
 export type DraftConfirmationReason =
+  | { kind: 'history'; direction: 'undo' | 'redo' }
   | { kind: 'selection'; targetUuid: ObjectUuid | null }
   | { kind: 'export'; scope: ExportScope }
   | { kind: 'remove-model'; modelId: ModelId }

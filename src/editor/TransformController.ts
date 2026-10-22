@@ -61,6 +61,7 @@ export interface TransformControllerOptions {
     before: ObjectTransformSnapshot,
     after: ObjectTransformSnapshot,
   ) => void
+  readonly onInteractionChanged?: (dragging: boolean) => void
   readonly requestRender: () => void
   readonly controlsFactory: (
     camera: THREE.Camera,
@@ -144,6 +145,7 @@ export class TransformController {
     }
     this.dragStart = captureObjectTransform(object)
     this.suppressSelection = true
+    this.options.onInteractionChanged?.(true)
   }
 
   private readonly handleMouseUp = (): void => {
@@ -152,6 +154,7 @@ export class TransformController {
     const object = this.resolveSelectedObject()
     const before = this.dragStart
     this.dragStart = undefined
+    this.options.onInteractionChanged?.(false)
 
     if (uuid === null || object === undefined || before === undefined) {
       return
@@ -172,6 +175,7 @@ export class TransformController {
     } else {
       this.releaseOrbit()
     }
+    this.options.onInteractionChanged?.(event.value === true)
     this.options.requestRender()
   }
 
@@ -231,6 +235,10 @@ export class TransformController {
     return this.mode
   }
 
+  isDragging(): boolean {
+    return this.dragStart !== undefined || this.controls?.dragging === true
+  }
+
   setEnabled(enabled: boolean): void {
     if (this.disposed || enabled === this.enabled) {
       return
@@ -263,7 +271,7 @@ export class TransformController {
   }
 
   resetSelection(): boolean {
-    if (this.disposed || !this.enabled) {
+    if (this.disposed || !this.enabled || this.isDragging()) {
       return false
     }
     const uuid = this.selectedUuid

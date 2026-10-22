@@ -1,7 +1,9 @@
 import { createPinia } from 'pinia'
-import { mount } from '@vue/test-utils'
+import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { reactive } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+
+enableAutoUnmount(afterEach)
 
 vi.mock('@/editor/createEditorSession', () => {
   return {
@@ -96,6 +98,8 @@ function createSessionDouble(): EditorSession {
       animationCount: 0,
     },
     operationAvailability: {
+      canUndo: true,
+      canRedo: true,
       canAddBatch: true,
       canSelectLoadedModels: true,
       canApplyUserData: false,
@@ -129,6 +133,8 @@ function createSessionDouble(): EditorSession {
     requestEditorMode: vi.fn(async () => true),
     applyUserDataDraft: vi.fn(async () => true),
     discardUserDataDraft: vi.fn(),
+    undo: vi.fn(async () => true),
+    redo: vi.fn(async () => true),
     exportAll: vi.fn(async () => undefined),
     exportSelectedModel: vi.fn(async () => undefined),
     exportModel: vi.fn(async () => undefined),
@@ -190,6 +196,21 @@ describe('Editor app assembly', () => {
 
     wrapper.unmount()
     expect(session.dispose).toHaveBeenCalledTimes(1)
+  })
+
+  it('routes toolbar and keyboard history and removes the window listener on unmount', async () => {
+    const wrapper = mountApp()
+    await wrapper.get('button[name="undo"]').trigger('click')
+    await wrapper.get('button[name="redo"]').trigger('click')
+    const shortcut = (): void => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, cancelable: true }))
+    }
+    shortcut()
+    expect(session.undo).toHaveBeenCalledTimes(2)
+    expect(session.redo).toHaveBeenCalledOnce()
+    wrapper.unmount()
+    shortcut()
+    expect(session.undo).toHaveBeenCalledTimes(2)
   })
 
   it('keeps a viewport initialization failure above the empty intake overlay', async () => {

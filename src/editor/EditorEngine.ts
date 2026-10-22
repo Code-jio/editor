@@ -3,6 +3,7 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 import { TransformControls } from 'three/addons/controls/TransformControls.js'
 
 import { runCleanupActions } from '@/editor/cleanup'
+import { EditorHistory, type EditorHistoryEntry, type HistoryDirection } from '@/editor/EditorHistory'
 import {
   createSafeDiagnosticReporter,
   EngineEventDispatcher,
@@ -16,6 +17,7 @@ import {
 } from '@/editor/SelectionController'
 import {
   captureObjectTransform,
+  applyObjectTransform,
   TransformController,
   type ObjectTransformSnapshot,
   type TransformControlsEvent,
@@ -24,6 +26,7 @@ import {
 } from '@/editor/TransformController'
 import type {
   EditorWarning,
+  HistoryState,
   ImportedModel,
   ModelId,
   ModelRecord,
@@ -37,6 +40,8 @@ import type { JsonObject } from '@/types/json'
 import { userDataCodec } from '@/utils/userDataCodec'
 
 export type { RaycasterPort } from '@/editor/SelectionController'
+
+export type HistoryChange = Pick<EditorHistoryEntry, 'kind' | 'modelId' | 'uuid'>
 
 export const MODEL_ROOT_LAYER_NAME = 'editor-model-root-layer'
 export const EDITOR_HELPER_LAYER_NAME = 'editor-helper-layer'
@@ -289,6 +294,8 @@ export class EditorEngine {
   )
   private readonly axesHelper = new THREE.AxesHelper(AXES_SIZE)
   private readonly models = new Map<ModelId, ModelRecord>()
+  private readonly history = new EditorHistory()
+  private readonly revisionSequences = new Map<ModelId, number>()
   private readonly objects = new Map<ObjectUuid, THREE.Object3D>()
   private readonly objectModels = new Map<ObjectUuid, ModelId>()
   private readonly originalTransforms = new Map<
@@ -397,8 +404,11 @@ export class EditorEngine {
         this.isTransformableObject(uuid, object),
       getOriginalTransform: (uuid) =>
         this.originalTransforms.get(uuid),
-      onTransformCommitted: (uuid) => {
-        this.commitObjectTransform(uuid)
+      onTransformCommitted: (uuid, before, after) => {
+        this.commitObjectTransform(uuid, before, after)
+      },
+      onInteractionChanged: (dragging) => {
+        this.events.emit({ type: 'transform-interaction-changed', dragging })
       },
       requestRender: () => this.requestRender(),
       controlsFactory:
@@ -569,6 +579,8 @@ export class EditorEngine {
       () => this.removeModelObjectIndexes(modelId),
       () => {
         this.models.delete(modelId)
+        this.revisionSequences.delete(modelId)
+        this.history.removeModel(modelId)
       },
       () => record.resourceLease.release(),
       () => this.events.emit({ type: 'model-removed', modelId }),
@@ -578,9 +590,9 @@ export class EditorEngine {
 
   clearModels(): void {
     runCleanupActions(
-      [...this.models.keys()].map(
+      [() => this.history.clear(), ...[...this.models.keys()].map(
         (modelId) => () => this.removeModel(modelId),
-      ),
+      )],
     )
   }
 
@@ -609,6 +621,20 @@ export class EditorEngine {
     uuid: ObjectUuid,
     value: JsonObject,
   ): UserDataUpdateResult {
+    const update = this.stageUserDataUpdate(uuid, value)
+    update.commit()
+    return {
+      changed: update.changed,
+      modelId: update.modelId,
+      contentRevision: update.contentRevision,
+    }
+  }
+
+  /** Finalize only after the inspector Store commit succeeds. */
+  stageUserDataUpdate(
+    uuid: ObjectUuid,
+    value: JsonObject,
+  ): UserDataUpdateResult & { commit(): void; rollback(): void } {
     this.assertActive()
 
     const object = this.objects.get(uuid)
@@ -623,10 +649,17 @@ export class EditorEngine {
     }
 
     const normalized = userDataCodec.normalize(value)
+    const beforeRevision = record.contentRevision
+    let previousValue: THREE.Object3D['userData'] = {}
+    let canRestore = false
+    let before: JsonObject | undefined
     let unchanged: boolean
     try {
+      previousValue = object.userData
+      canRestore = true
+      before = userDataCodec.normalize(previousValue)
       unchanged = userDataCodec.equals(
-        userDataCodec.normalize(object.userData),
+        before,
         normalized,
       )
     } catch {
@@ -635,15 +668,89 @@ export class EditorEngine {
 
     if (!unchanged) {
       object.userData = normalized
-      record.contentRevision += 1
+      record.contentRevision = this.nextContentRevision(modelId)
       this.requestRender()
     }
 
+    const afterRevision = record.contentRevision
+    let settled = false
     return {
       changed: !unchanged,
       modelId,
       contentRevision: record.contentRevision,
+      commit: () => {
+        if (settled || unchanged || this.disposed || this.models.get(modelId) !== record) return
+        settled = true
+        if (before !== undefined) {
+          this.history.push({ kind: 'user-data', modelId, uuid,
+            before, after: userDataCodec.clone(normalized), beforeRevision, afterRevision })
+        } else {
+          // Unsupported external metadata can be repaired, but must never be
+          // retained (it may contain cycles or GPU resources) or replayed.
+          this.history.removeModel(modelId)
+          this.history.discardRedo()
+        }
+        this.events.emit({ type: 'history-changed' })
+      },
+      rollback: () => {
+        if (settled || unchanged || this.disposed || this.models.get(modelId) !== record) return
+        try {
+          if (!canRestore) throw new Error('Previous userData could not be read for rollback.')
+          object.userData = previousValue
+        } catch (error: unknown) {
+          // A failed compensating write leaves new, unrecorded content. Do
+          // not replay snapshots across that missing transition.
+          this.history.removeModel(modelId)
+          this.history.discardRedo()
+          this.events.emit({ type: 'history-changed' })
+          throw error
+        }
+        record.contentRevision = beforeRevision
+        settled = true
+        this.requestRender()
+      },
     }
+  }
+
+  getHistoryState(): HistoryState {
+    return this.history.getState()
+  }
+
+  isTransformDragging(): boolean {
+    return this.transform.isDragging()
+  }
+
+  undo(): HistoryChange | null {
+    return this.replayHistory('undo')
+  }
+
+  redo(): HistoryChange | null {
+    return this.replayHistory('redo')
+  }
+
+  private replayHistory(direction: HistoryDirection): HistoryChange | null {
+    if (this.disposed || this.transform.isDragging()) return null
+    const entry = this.history.peek(direction)
+    if (entry === undefined) return null
+    const object = this.objects.get(entry.uuid)
+    const record = this.models.get(entry.modelId)
+    if (object === undefined || record === undefined) return null
+    if (entry.kind === 'user-data') {
+      object.userData = userDataCodec.clone(direction === 'undo' ? entry.before : entry.after)
+    } else {
+      applyObjectTransform(object, direction === 'undo' ? entry.before : entry.after)
+    }
+    record.contentRevision = direction === 'undo' ? entry.beforeRevision : entry.afterRevision
+    this.history.complete(direction)
+    this.events.emit({ type: 'history-changed' })
+    this.requestRender()
+    return { kind: entry.kind, modelId: entry.modelId, uuid: entry.uuid }
+  }
+
+  private nextContentRevision(modelId: ModelId): number {
+    const revision = (this.revisionSequences.get(modelId) ?? 0) + 1
+    this.revisionSequences.set(modelId, revision)
+    return revision
   }
 
   markExported(revisions: ReadonlyMap<ModelId, number>): void {
@@ -930,14 +1037,21 @@ export class EditorEngine {
     )
   }
 
-  private commitObjectTransform(uuid: ObjectUuid): void {
+  private commitObjectTransform(
+    uuid: ObjectUuid,
+    before: ObjectTransformSnapshot,
+    after: ObjectTransformSnapshot,
+  ): void {
     const modelId = this.objectModels.get(uuid)
     const record =
       modelId === undefined ? undefined : this.models.get(modelId)
     if (modelId === undefined || record === undefined) {
       return
     }
-    record.contentRevision += 1
+    const beforeRevision = record.contentRevision
+    record.contentRevision = this.nextContentRevision(modelId)
+    this.history.push({ kind: 'transform', uuid, modelId, before, after,
+      beforeRevision, afterRevision: record.contentRevision })
     this.events.emit({
       type: 'object-transformed',
       uuid,

@@ -22,6 +22,8 @@ const emit = defineEmits<{
   'focus-selection': []
   'transform-mode': [mode: TransformMode]
   'reset-selected-transform': []
+  'undo': []
+  'redo': []
   'toggle-queue': []
 }>()
 
@@ -106,6 +108,34 @@ function handleFiles(event: Event): void {
         class="editor-toolbar__divider"
         aria-hidden="true"
       />
+
+      <div
+        class="editor-toolbar__group"
+        aria-label="编辑历史"
+      >
+        <button
+          name="undo"
+          type="button"
+          class="editor-command"
+          :disabled="!availability.canUndo"
+          title="撤销（Ctrl/Cmd+Z）"
+          aria-keyshortcuts="Control+Z Meta+Z"
+          @click="emit('undo')"
+        >
+          撤销
+        </button>
+        <button
+          name="redo"
+          type="button"
+          class="editor-command"
+          :disabled="!availability.canRedo"
+          title="重做（Ctrl+Y / Ctrl/Cmd+Shift+Z）"
+          aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z"
+          @click="emit('redo')"
+        >
+          重做
+        </button>
+      </div>
 
       <div
         class="editor-toolbar__group"

@@ -307,6 +307,149 @@ function mountedEngine(options?: {
 }
 
 describe('EditorEngine scene ownership and indexes', () => {
+  it('can replace userData even if reading its current value throws', () => {
+    const { engine } = mountedEngine()
+    const root = new THREE.Group()
+    engine.registerModel(importedModel(root, 'unreadable.glb'))
+    const write = vi.fn()
+    Object.defineProperty(root, 'userData', { configurable: true,
+      get: () => { throw new Error('external getter failed') }, set: write })
+    expect(engine.updateUserData(root.uuid as ObjectUuid, { repaired: true }).changed).toBe(true)
+    expect(write).toHaveBeenCalledWith({ repaired: true })
+    expect(engine.getHistoryState()).toEqual({ canUndo: false, canRedo: false })
+    engine.dispose()
+  })
+
+  it('repairs invalid external metadata without retaining it or another model redo branch', () => {
+    const { engine } = mountedEngine()
+    const first = new THREE.Group()
+    const second = new THREE.Group()
+    engine.registerModel(importedModel(first, 'first.glb'))
+    engine.registerModel(importedModel(second, 'second.glb'))
+    engine.updateUserData(first.uuid as ObjectUuid, { nested: { value: 1 } })
+    const change = engine.undo()
+    expect(change).toEqual({ kind: 'user-data', modelId: engine.getOwningModelId(first.uuid as ObjectUuid), uuid: first.uuid })
+    expect(change).not.toHaveProperty('before')
+    expect(change).not.toHaveProperty('after')
+    second.userData = { resource: new THREE.Texture() }
+    expect(engine.updateUserData(second.uuid as ObjectUuid, { repaired: true }).changed).toBe(true)
+    expect(engine.redo()).toBeNull()
+    expect(second.userData).toEqual({ repaired: true })
+    engine.dispose()
+  })
+
+  it('preserves history when a replay write fails and ignores throwing listeners', () => {
+    const diagnostic = vi.fn()
+    const { engine } = mountedEngine({ diagnosticReporter: diagnostic })
+    const root = new THREE.Group()
+    engine.registerModel(importedModel(root, 'listener-history.glb'))
+    const uuid = root.uuid as ObjectUuid
+    engine.updateUserData(uuid, { value: 1 })
+    const value = root.userData
+    Object.defineProperty(root, 'userData', { configurable: true, get: () => value, set: () => { throw new Error('readonly') } })
+    expect(() => engine.undo()).toThrow('readonly')
+    expect(engine.getHistoryState()).toEqual({ canUndo: true, canRedo: false })
+    Object.defineProperty(root, 'userData', { configurable: true, writable: true, value })
+    engine.subscribe(() => { throw new Error('observer') })
+    expect(engine.undo()).not.toBeNull()
+    expect(root.userData).toEqual({})
+    expect(engine.redo()).not.toBeNull()
+    expect(root.userData).toEqual({ value: 1 })
+    expect(diagnostic).toHaveBeenCalled()
+    engine.dispose()
+  })
+
+  it('bounds engine history and purges both stacks on remove, clear, and dispose', () => {
+    const { engine } = mountedEngine()
+    const first = new THREE.Group()
+    const second = new THREE.Group()
+    const firstId = engine.registerModel(importedModel(first, 'first.glb'))
+    engine.registerModel(importedModel(second, 'second.glb'))
+    for (let index = 1; index <= 105; index += 1) {
+      engine.updateUserData(first.uuid as ObjectUuid, { index })
+    }
+    for (let index = 0; index < 100; index += 1) engine.undo()
+    expect(engine.undo()).toBeNull()
+    expect(first.userData).toEqual({ index: 5 })
+    engine.redo()
+    engine.removeModel(firstId)
+    expect(engine.getHistoryState()).toEqual({ canUndo: false, canRedo: false })
+    engine.updateUserData(second.uuid as ObjectUuid, { live: true })
+    engine.clearModels()
+    expect(engine.getHistoryState()).toEqual({ canUndo: false, canRedo: false })
+    engine.dispose()
+    expect(engine.undo()).toBeNull()
+  })
+
+  it('undoes metadata and branches without reusing exported content revisions', () => {
+    const { engine } = mountedEngine()
+    const root = new THREE.Group()
+    root.userData = { value: 0 }
+    const modelId = engine.registerModel(importedModel(root, 'history.glb'))
+    const uuid = root.uuid as ObjectUuid
+    engine.updateUserData(uuid, { value: 1 })
+    engine.markExported(new Map([[modelId, 1]]))
+    engine.updateUserData(uuid, { value: 2 })
+    expect(engine.undo()?.uuid).toBe(uuid)
+    expect(root.userData).toEqual({ value: 1 })
+    expect(engine.getModel(modelId)?.contentRevision).toBe(1)
+    expect(engine.redo()?.uuid).toBe(uuid)
+    expect(root.userData).toEqual({ value: 2 })
+    engine.undo()
+    engine.updateUserData(uuid, { value: 3 })
+    expect(engine.getModel(modelId)?.contentRevision).toBe(3)
+    expect(engine.redo()).toBeNull()
+    engine.markExported(new Map([[modelId, 2]]))
+    expect(engine.getModel(modelId)?.exportedRevision).toBe(1)
+    engine.dispose()
+  })
+
+  it('does not record no-ops, rejected writes, or rolled-back staged updates', () => {
+    const { engine } = mountedEngine()
+    const root = new THREE.Group()
+    root.userData = { value: 0 }
+    const modelId = engine.registerModel(importedModel(root, 'atomic-history.glb'))
+    const uuid = root.uuid as ObjectUuid
+    engine.updateUserData(uuid, { value: 0 })
+    expect(() => engine.updateUserData(uuid, { value: NaN })).toThrow()
+    const update = engine.stageUserDataUpdate(uuid, { value: 1 })
+    update.rollback()
+    expect(root.userData).toEqual({ value: 0 })
+    expect(engine.getModel(modelId)?.contentRevision).toBe(0)
+    expect(engine.getHistoryState()).toEqual({ canUndo: false, canRedo: false })
+    engine.dispose()
+  })
+
+  it('records one entry per drag, restores reset transforms, and blocks history during a drag', () => {
+    const { engine, transformControls } = mountedEngine()
+    const root = new THREE.Group()
+    const part = new THREE.Group()
+    root.add(part)
+    engine.registerModel(importedModel(root, 'transforms.glb'))
+    engine.setSelection(part.uuid as ObjectUuid)
+    for (const mode of ['translate', 'rotate', 'scale'] as const) {
+      engine.setTransformMode(mode)
+      transformControls.dispatch('mouseDown')
+      part.position.x += 2
+      part.rotation.z += 0.5
+      part.scale.multiplyScalar(1.5)
+      transformControls.dispatch('objectChange')
+      expect(engine.undo()).toBeNull()
+      transformControls.dispatch('mouseUp')
+    }
+    const changed = part.position.x
+    expect(engine.resetSelectedTransform()).toBe(true)
+    expect(part.position.x).toBe(0)
+    engine.undo()
+    expect(part.position.x).toBe(changed)
+    for (let index = 0; index < 3; index += 1) engine.undo()
+    expect(part.position.x).toBe(0)
+    expect(part.scale.x).toBe(1)
+    expect(part.rotation.z).toBeCloseTo(0)
+    expect(engine.undo()).toBeNull()
+    engine.dispose()
+  })
+
   it('snapshots record getters before acquiring caller resources', () => {
     const { engine } = mountedEngine()
     const root = new THREE.Group()

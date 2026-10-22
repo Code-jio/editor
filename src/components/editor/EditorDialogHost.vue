@@ -258,6 +258,8 @@ const draftReason = computed(() => {
   }
 
   switch (request.context.reason.kind) {
+    case 'history':
+      return '撤销或重做前，需要处理当前对象尚未应用的修改。'
     case 'selection':
       return '切换对象前，需要处理当前对象尚未应用的修改。'
     case 'export':

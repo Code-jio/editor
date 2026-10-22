@@ -3,6 +3,7 @@ import { getActivePinia } from 'pinia'
 import {
   computed,
   onBeforeUnmount,
+  onMounted,
   ref,
   watch,
 } from 'vue'
@@ -19,6 +20,7 @@ import SceneTreePanel from '@/components/editor/SceneTreePanel.vue'
 import UserDataInspector from '@/components/editor/UserDataInspector.vue'
 import { provideEditorSession } from '@/composables/useEditorSession'
 import { createEditorSession } from '@/editor/createEditorSession'
+import { handleHistoryShortcut } from '@/editor/historyShortcuts'
 import type {
   ModelId,
   ObjectUuid,
@@ -63,18 +65,21 @@ const busy = computed(
   () =>
     store.workspacePhase === 'exporting'
     || store.operationFlags.isApplyingDraft
+    || store.operationFlags.isReplayingHistory
     || store.operationFlags.isRemovingModel
     || store.operationFlags.isClearingWorkspace,
 )
 
 const inspectorDisabled = computed(() => busy.value)
-
 const busyLabel = computed(() => {
   if (store.workspacePhase === 'exporting') {
     return '正在生成 GLB'
   }
   if (store.operationFlags.isApplyingDraft) {
     return '正在应用 userData'
+  }
+  if (store.operationFlags.isReplayingHistory) {
+    return '正在恢复编辑历史'
   }
   if (store.operationFlags.isRemovingModel) {
     return '正在移除模型'
@@ -187,7 +192,17 @@ watch(
   },
 )
 
+const onHistoryKeydown = (event: KeyboardEvent): void => {
+  handleHistoryShortcut(event, store.operationAvailability, {
+    undo: () => runSessionOperation(session.undo),
+    redo: () => runSessionOperation(session.redo),
+  })
+}
+
+onMounted(() => window.addEventListener('keydown', onHistoryKeydown))
+
 onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onHistoryKeydown)
   dialogController.dispose()
   session.dispose()
 })
@@ -231,6 +246,8 @@ onBeforeUnmount(() => {
         @focus-selection="session.frameSelectedModel()"
         @transform-mode="session.setTransformMode($event)"
         @reset-selected-transform="session.resetSelectedTransform()"
+        @undo="runSessionOperation(session.undo)"
+        @redo="runSessionOperation(session.redo)"
         @toggle-queue="toggleQueue"
       />
     </template>

@@ -357,6 +357,159 @@ function createHarness(options: {
 }
 
 describe('EditorSession transactions', () => {
+  it('allows discarding an invalid draft without applying it during undo', async () => {
+    const harness = createHarness()
+    const root = createModelRoot('InvalidGuard')
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'invalid-guard')
+    await waitForModels(harness.session, 1)
+    editStructuredDraft(harness.session, { value: 1 })
+    await harness.session.applyUserDataDraft()
+    await harness.session.requestEditorMode('json')
+    editJsonDraft(harness.session, '{invalid')
+    harness.confirmation.draftResolution = 'apply'
+    expect(await harness.session.undo()).toBe(false)
+    expect(root.userData).toEqual({ value: 1 })
+    harness.confirmation.draftResolution = 'discard'
+    expect(await harness.session.undo()).toBe(true)
+    expect(root.userData).toEqual({ name: 'InvalidGuard' })
+    expect(harness.session.store.validationIssues).toEqual([])
+    harness.session.dispose()
+  })
+
+  it('applies a dirty draft before undo and then redoes that applied edit', async () => {
+    const harness = createHarness()
+    const root = createModelRoot('ApplyGuard')
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'apply-guard')
+    await waitForModels(harness.session, 1)
+    editStructuredDraft(harness.session, { value: 1 })
+    await harness.session.applyUserDataDraft()
+    editStructuredDraft(harness.session, { value: 2 })
+    harness.confirmation.draftResolution = 'apply'
+    expect(await harness.session.undo()).toBe(true)
+    expect(root.userData).toEqual({ value: 1 })
+    expect(await harness.session.redo()).toBe(true)
+    expect(root.userData).toEqual({ value: 2 })
+    harness.session.dispose()
+  })
+
+  it('does not replay or discard a draft after export starts during its confirmation', async () => {
+    const confirmation = new ControlledConfirmationGateway()
+    const historyGate = deferred<DraftResolution>()
+    const exportGate = deferred<DraftResolution>()
+    confirmation.enqueueDraftGate(historyGate)
+    confirmation.enqueueDraftGate(exportGate)
+    const harness = createHarness({ confirmation })
+    const root = createModelRoot('ExportGuard')
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'export-guard')
+    await waitForModels(harness.session, 1)
+    editStructuredDraft(harness.session, { value: 1 })
+    await harness.session.applyUserDataDraft()
+    editStructuredDraft(harness.session, { value: 2 })
+    const undo = harness.session.undo()
+    await waitFor(() => confirmation.draftCalls.length === 1, 'history guard')
+    const exported = harness.session.exportAll()
+    expect(await harness.session.undo()).toBe(false)
+    historyGate.resolve('discard')
+    expect(await undo).toBe(false)
+    expect(root.userData).toEqual({ value: 1 })
+    expect(harness.session.store.userDataDraft).toEqual({ value: 2 })
+    await waitFor(() => confirmation.draftCalls.length === 2, 'export guard')
+    exportGate.resolve('cancel')
+    await exported
+    harness.session.dispose()
+  })
+
+  it('rejects queued history across clear and releases history after dispose', async () => {
+    const harness = createHarness()
+    const root = createModelRoot('ClearHistory')
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'clear-history')
+    await waitForModels(harness.session, 1)
+    editStructuredDraft(harness.session, { value: 1 })
+    await harness.session.applyUserDataDraft()
+    const cleared = harness.session.clearWorkspace()
+    expect(await harness.session.undo()).toBe(false)
+    await cleared
+    expect(harness.session.store.historyState).toEqual({ canUndo: false, canRedo: false })
+    harness.session.dispose()
+    expect(await harness.session.redo()).toBe(false)
+  })
+
+  it('preserves newer draft writes while a history confirmation is open', async () => {
+    const confirmation = new ControlledConfirmationGateway()
+    const gate = deferred<DraftResolution>()
+    confirmation.enqueueDraftGate(gate)
+    const harness = createHarness({ confirmation })
+    const root = createModelRoot('StaleHistoryGuard')
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'stale-history')
+    await waitForModels(harness.session, 1)
+    editStructuredDraft(harness.session, { value: 1 })
+    await harness.session.applyUserDataDraft()
+    editStructuredDraft(harness.session, { value: 2 })
+    const undo = harness.session.undo()
+    await waitFor(() => confirmation.draftCalls.length === 1, 'history guard')
+    const staleStamp = draftWriteStamp(harness.session)
+    expect(harness.session.updateStructuredUserDataDraft({ value: 3 }, staleStamp)).toBe(false)
+    harness.session.store.setDraftState({
+      baseline: { value: 1 }, draft: { value: 4 }, jsonText: '{"value":4}',
+      editorMode: 'json', dirty: true, validationIssues: [],
+    })
+    gate.resolve('discard')
+    expect(await undo).toBe(false)
+    expect(root.userData).toEqual({ value: 1 })
+    expect(harness.session.store.userDataDraft).toEqual({ value: 4 })
+    harness.session.dispose()
+  })
+
+  it('recovers the inspector after a history observer Store write fails', async () => {
+    const harness = createHarness({ diagnostics: () => undefined })
+    const root = createModelRoot('HistoryRecovery')
+    root.userData = { value: 0 }
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'history-recovery')
+    await waitForModels(harness.session, 1)
+    editStructuredDraft(harness.session, { value: 1 })
+    await harness.session.applyUserDataDraft()
+    harness.session.store.setDraftState = vi.fn(() => { throw new Error('observer failed') })
+    expect(await harness.session.undo()).toBe(true)
+    expect(root.userData).toEqual({ value: 0 })
+    expect(harness.session.store.userDataDraft).toEqual({ value: 0 })
+    expect(harness.session.store.historyState.canRedo).toBe(true)
+    harness.session.dispose()
+  })
+
+  it('undoes applied metadata through the draft guard and refreshes inspector, tree, and exported state', async () => {
+    const harness = createHarness()
+    const root = createModelRoot('History')
+    root.userData = { value: 0 }
+    harness.adapter.enqueue(adapterResult(root))
+    appendGlbs(harness.session, 'history')
+    await waitForModels(harness.session, 1)
+    editStructuredDraft(harness.session, { value: 1 })
+    await harness.session.applyUserDataDraft()
+    await harness.session.exportAll()
+    editStructuredDraft(harness.session, { value: 2, extra: true })
+    await harness.session.applyUserDataDraft()
+    editStructuredDraft(harness.session, { value: 3 })
+    harness.confirmation.draftResolution = 'cancel'
+    expect(await harness.session.undo()).toBe(false)
+    expect(harness.session.store.userDataDraft).toEqual({ value: 3 })
+    harness.confirmation.draftResolution = 'discard'
+    expect(await harness.session.undo()).toBe(true)
+    expect(root.userData).toEqual({ value: 1 })
+    expect(harness.session.store.userDataBaseline).toEqual({ value: 1 })
+    expect(harness.session.store.models[0]?.isDirty).toBe(false)
+    expect(harness.session.store.operationAvailability.canRedo).toBe(true)
+    expect(await harness.session.redo()).toBe(true)
+    expect(root.userData).toEqual({ value: 2, extra: true })
+    expect(harness.session.store.models[0]?.isDirty).toBe(true)
+    harness.session.dispose()
+  })
+
   it('loads serially and lets only the first committed model take selection', async () => {
     const firstGate = deferred<AdapterResult>()
     const firstRoot = createModelRoot('First')
@@ -1355,7 +1508,8 @@ describe('EditorSession transactions', () => {
     })
     expect(harness.session.store.userDataDraft).toEqual({ value: 'new' })
     expect(harness.session.store.userDataDraftDirty).toBe(true)
-    expect(harness.session.store.models[0]?.isDirty).toBe(true)
+    expect(harness.session.store.models[0]?.isDirty).toBe(false)
+    expect(harness.session.store.operationAvailability.canUndo).toBe(false)
     expect(harness.beforeUnload.dispatch().defaultPrevented).toBe(true)
     expect(harness.session.store.feedback.at(-1)).toEqual(
       expect.objectContaining({

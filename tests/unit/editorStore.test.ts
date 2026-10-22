@@ -188,6 +188,23 @@ describe('editor DTO store', () => {
     })
   })
 
+  it('allows history while loading or drafting, but blocks it while dragging or mutating', () => {
+    const store = useEditorStore()
+    store.historyState = { canUndo: true, canRedo: true }
+    store.setQueuePhase('running')
+    store.userDataDraftDirty = true
+    expect(store.operationAvailability.canUndo).toBe(true)
+    expect(store.operationAvailability.canRedo).toBe(true)
+    store.isTransformDragging = true
+    expect(store.operationAvailability.canUndo).toBe(false)
+    store.isTransformDragging = false
+    store.setOperationFlag('isReplayingHistory', true)
+    expect(store.operationAvailability.canRedo).toBe(false)
+    store.setOperationFlag('isReplayingHistory', false)
+    store.setWorkspacePhase('exporting')
+    expect(store.operationAvailability.canUndo).toBe(false)
+  })
+
   it('aggregates model statistics and reports model dirty state', () => {
     const store = useEditorStore()
     store.setModels([
@@ -542,6 +559,8 @@ describe('editor DTO store', () => {
     const store = useEditorStore()
 
     expect(store.operationAvailability).toEqual({
+      canUndo: false,
+      canRedo: false,
       canAddBatch: true,
       canSelectLoadedModels: false,
       canApplyUserData: false,
@@ -570,6 +589,8 @@ describe('editor DTO store', () => {
     store.setQueuePhase('running')
 
     expect(store.operationAvailability).toEqual({
+      canUndo: false,
+      canRedo: false,
       canAddBatch: true,
       canSelectLoadedModels: true,
       canApplyUserData: true,
@@ -587,6 +608,8 @@ describe('editor DTO store', () => {
     store.setQueuePhase('idle')
 
     expect(store.operationAvailability).toEqual({
+      canUndo: false,
+      canRedo: false,
       canAddBatch: true,
       canSelectLoadedModels: true,
       canApplyUserData: true,
@@ -604,6 +627,8 @@ describe('editor DTO store', () => {
     store.setWorkspacePhase('exporting')
 
     expect(store.operationAvailability).toEqual({
+      canUndo: false,
+      canRedo: false,
       canAddBatch: false,
       canSelectLoadedModels: true,
       canApplyUserData: false,

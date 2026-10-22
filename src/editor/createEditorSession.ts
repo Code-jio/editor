@@ -78,6 +78,7 @@ interface SelectionTransactionSnapshot {
 }
 
 type DraftGuardReason =
+  | { kind: 'history'; direction: 'undo' | 'redo' }
   | { kind: 'selection'; targetUuid: ObjectUuid | null }
   | { kind: 'export'; scope: ExportScope }
   | { kind: 'remove-model'; modelId: ModelId }
@@ -137,6 +138,8 @@ export interface EditorSession {
   requestEditorMode(mode: 'form' | 'json'): Promise<boolean>
   applyUserDataDraft(): Promise<boolean>
   discardUserDataDraft(): void
+  undo(): Promise<boolean>
+  redo(): Promise<boolean>
   exportAll(): Promise<void>
   exportSelectedModel(): Promise<void>
   exportModel(modelId: ModelId): Promise<void>
@@ -545,6 +548,7 @@ export function createEditorSession(
     || store.operationFlags.isApplyingDraft
     || store.operationFlags.isRemovingModel
     || store.operationFlags.isClearingWorkspace
+    || store.operationFlags.isReplayingHistory
 
   const reportUserFailure = (
     operation: string,
@@ -719,6 +723,10 @@ export function createEditorSession(
       store.setTransformSelectionState(
         engine.getTransformSelectionState(),
       )
+    })
+    safeStoreCall(() => {
+      store.historyState = engine.getHistoryState()
+      store.isTransformDragging = engine.isTransformDragging()
     })
   }
 
@@ -1007,7 +1015,7 @@ export function createEditorSession(
       )
       const intendedDraft = userDataCodec.clone(store.userDataDraft)
 
-      engine.updateUserData(uuid, intendedDraft)
+      const update = engine.stageUserDataUpdate(uuid, intendedDraft)
       if (!isLifecycleCurrent(epoch)) {
         return false
       }
@@ -1030,6 +1038,7 @@ export function createEditorSession(
           if (!commitAppliedDraftToStore(committedDraftState, epoch)) {
             return false
           }
+          update.commit()
           return isLifecycleCurrent(epoch)
         } catch (error: unknown) {
           storeCommitFailures.push(error)
@@ -1042,7 +1051,7 @@ export function createEditorSession(
 
       const recoveryFailures: unknown[] = []
       try {
-        engine.updateUserData(uuid, baselineBeforeCommit)
+        update.rollback()
       } catch (error: unknown) {
         recoveryFailures.push(error)
         reportDiagnostic(error)
@@ -1121,6 +1130,7 @@ export function createEditorSession(
   const resolveDraft = async (
     reason: DraftGuardReason,
     epoch: number,
+    isContextCurrent: () => boolean = () => true,
   ): Promise<boolean> => {
     if (!isLifecycleCurrent(epoch)) {
       return false
@@ -1129,7 +1139,7 @@ export function createEditorSession(
       return true
     }
     if (
-      hasBlockingDraftIssue()
+      (hasBlockingDraftIssue() && reason.kind !== 'history')
       || store.selectedUuid === null
       || store.selectedModelId === null
     ) {
@@ -1145,6 +1155,7 @@ export function createEditorSession(
     })
     if (
       !isLifecycleCurrent(epoch)
+      || !isContextCurrent()
       || store.selectedUuid !== currentUuid
       || store.selectedModelId !== currentModelId
     ) {
@@ -1171,6 +1182,75 @@ export function createEditorSession(
       return true
     }
     return applyUserDataDraft(epoch)
+  }
+
+  const requestHistory = (direction: 'undo' | 'redo'): Promise<boolean> => {
+    const generation = workspaceGeneration
+    const selectedUuid = store.selectedUuid
+    const selectedModelId = store.selectedModelId
+    const canReplay = (): boolean =>
+      !disposed && generation === workspaceGeneration
+      && selectedUuid === store.selectedUuid
+      && selectedModelId === store.selectedModelId
+      && activeExportOperationId === null
+      && pendingWorkspaceClear === null && pendingModelRemoval === null
+      && !store.operationFlags.isClearingWorkspace
+      && !store.operationFlags.isRemovingModel
+      && !engine.isTransformDragging()
+
+    // An intention received during a drag/export must never execute later.
+    if (!canReplay()) return Promise.resolve(false)
+    return enqueueDraftTransaction(false, async (epoch) => {
+      if (!canReplay() || !engine.getHistoryState()[direction === 'undo' ? 'canUndo' : 'canRedo']) return false
+      const draftRevision = store.userDataDraftRevision
+      const draftSequence = store.userDataLocalWriteSequence
+      const guardCurrent = (): boolean => canReplay()
+        && store.userDataDraftRevision === draftRevision
+        && store.userDataLocalWriteSequence === draftSequence
+      safeStoreCall(() => store.setOperationFlag('isReplayingHistory', true))
+      try {
+        if (!(await resolveDraft({ kind: 'history', direction }, epoch, guardCurrent))) return false
+        if (!isLifecycleCurrent(epoch) || !canReplay()) return false
+        const change = engine[direction]()
+        if (change === null || !isLifecycleCurrent(epoch)) return false
+        // Keep the current selection, but invalidate stale inspector writes and
+        // refresh its baseline after the committed history operation.
+        if (store.selectedUuid !== null) {
+          const object = engine.getObject(store.selectedUuid)
+          if (object !== undefined) {
+            const baseline = userDataCodec.normalize(object.userData)
+            const state: UserDataDraftState = {
+              baseline, draft: userDataCodec.clone(baseline),
+              jsonText: JSON.stringify(baseline, null, 2),
+              editorMode: store.userDataEditorMode, dirty: false,
+              validationIssues: userDataCodec.validate(baseline),
+            }
+            try {
+              store.setDraftState(state)
+            } catch (error: unknown) {
+              reportDiagnostic(error)
+              if (isLifecycleCurrent(epoch)) {
+                store.userDataDraftRevision += 1
+                store.userDataLocalWriteSequence = 0
+                assignDraftStateDirectly(state, epoch)
+              }
+            }
+          }
+        }
+        if (!isLifecycleCurrent(epoch)) return false
+        syncModelsAndTree()
+        if (!isLifecycleCurrent(epoch)) return false
+        syncTransformSelectionState()
+        return isLifecycleCurrent(epoch)
+      } catch (error: unknown) {
+        if (isLifecycleCurrent(epoch)) reportUserFailure('history', '撤销或重做未能完成', error)
+        return false
+      } finally {
+        if (isLifecycleCurrent(epoch)) {
+          safeStoreCall(() => store.setOperationFlag('isReplayingHistory', false))
+        }
+      }
+    })
   }
 
   const requestSelection = async (
@@ -1756,6 +1836,8 @@ export function createEditorSession(
       })
     },
     exportAll: () => executeExport({ kind: 'all' }),
+    undo: () => requestHistory('undo'),
+    redo: () => requestHistory('redo'),
     exportSelectedModel: async () => {
       if (store.selectedModelId === null) {
         return
@@ -1819,7 +1901,7 @@ export function createEditorSession(
       })
     },
     resetSelectedTransform: () => {
-      if (disposed) {
+      if (disposed || draftEditingBlocked() || engine.isTransformDragging()) {
         return false
       }
       try {

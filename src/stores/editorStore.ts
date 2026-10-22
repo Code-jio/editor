@@ -3,6 +3,7 @@ import { markRaw } from 'vue'
 
 import type {
   FeedbackMessage,
+  HistoryState,
   LoadQueueItemDto,
   ModelId,
   ModelStatistics,
@@ -25,6 +26,7 @@ export interface EditorOperationFlags {
   isApplyingDraft: boolean
   isRemovingModel: boolean
   isClearingWorkspace: boolean
+  isReplayingHistory: boolean
 }
 
 export type EditorOperationFlag = keyof EditorOperationFlags
@@ -36,6 +38,8 @@ export interface EditorLayoutState {
 }
 
 export interface OperationAvailability {
+  canUndo: boolean
+  canRedo: boolean
   canAddBatch: boolean
   canSelectLoadedModels: boolean
   canApplyUserData: boolean
@@ -72,6 +76,8 @@ export interface EditorStoreState {
   transformMode: TransformMode
   selectedTransformable: boolean
   selectedTransformResettable: boolean
+  historyState: HistoryState
+  isTransformDragging: boolean
   userDataDraft: JsonObject | null
   userDataBaseline: JsonObject | null
   userDataJsonText: string
@@ -120,6 +126,8 @@ function createInitialState(): EditorStoreState {
     transformMode: 'translate',
     selectedTransformable: false,
     selectedTransformResettable: false,
+    historyState: { canUndo: false, canRedo: false },
+    isTransformDragging: false,
     userDataDraft: null,
     userDataBaseline: null,
     userDataJsonText: '',
@@ -132,6 +140,7 @@ function createInitialState(): EditorStoreState {
       isApplyingDraft: false,
       isRemovingModel: false,
       isClearingWorkspace: false,
+      isReplayingHistory: false,
     },
     feedback: [],
     layout: {
@@ -180,7 +189,7 @@ function getOperationAvailability(
   const hasBlockingDraftIssue = state.validationIssues.some(
     (issue) => issue.severity === 'error',
   )
-  const { isApplyingDraft, isRemovingModel, isClearingWorkspace } =
+  const { isApplyingDraft, isRemovingModel, isClearingWorkspace, isReplayingHistory } =
     state.operationFlags
   const hasWorkspaceContent =
     hasModels || state.queueItems.length > 0 || isLoading
@@ -190,6 +199,7 @@ function getOperationAvailability(
     && !isApplyingDraft
     && !isRemovingModel
     && !isClearingWorkspace
+    && !isReplayingHistory
   const queueActionsAvailable =
     !isExporting && !isRemovingModel && !isClearingWorkspace
   const viewportAvailable =
@@ -197,12 +207,15 @@ function getOperationAvailability(
     && !isApplyingDraft
     && !isRemovingModel
     && !isClearingWorkspace
+    && !isReplayingHistory
   const transformAvailable =
     hasSelectedObject
     && state.selectedTransformable
     && viewportAvailable
 
   return {
+    canUndo: state.historyState.canUndo && viewportAvailable && !state.isTransformDragging,
+    canRedo: state.historyState.canRedo && viewportAvailable && !state.isTransformDragging,
     canAddBatch: !isExporting && !isRemovingModel && !isClearingWorkspace,
     canSelectLoadedModels: hasModels && !isClearingWorkspace,
     canApplyUserData:
@@ -213,7 +226,8 @@ function getOperationAvailability(
       && !isExporting
       && !isApplyingDraft
       && !isRemovingModel
-      && !isClearingWorkspace,
+      && !isClearingWorkspace
+      && !isReplayingHistory,
     canExportAll: hasModels && canStartVersionedOperation,
     canExportSelected:
       selectedModelAvailable && canStartVersionedOperation,
@@ -224,7 +238,8 @@ function getOperationAvailability(
       && !isExporting
       && !isApplyingDraft
       && !isRemovingModel
-      && !isClearingWorkspace,
+      && !isClearingWorkspace
+      && !isReplayingHistory,
     canRetryQueueItems:
       queueActionsAvailable
       && state.queueItems.some((item) => item.status === 'failed'),

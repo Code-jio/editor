@@ -8,6 +8,8 @@ function availability(
   overrides: Partial<OperationAvailability> = {},
 ): OperationAvailability {
   return {
+    canUndo: true,
+    canRedo: true,
     canAddBatch: true,
     canSelectLoadedModels: true,
     canApplyUserData: true,
@@ -25,6 +27,19 @@ function availability(
 }
 
 describe('EditorToolbar', () => {
+  it('exposes accessible undo and redo controls with availability', async () => {
+    const wrapper = mount(EditorToolbar, { props: {
+      availability: availability({ canRedo: false }), modelCount: 1,
+      queueCount: 0, queueTrayOpen: false, transformMode: 'translate',
+    } })
+    expect(wrapper.get('button[name="undo"]').text()).toBe('撤销')
+    expect(wrapper.get('button[name="redo"]').text()).toBe('重做')
+    await wrapper.get('button[name="undo"]').trigger('click')
+    await wrapper.get('button[name="redo"]').trigger('click')
+    expect(wrapper.emitted('undo')).toHaveLength(1)
+    expect(wrapper.emitted('redo')).toBeUndefined()
+  })
+
   it('reflects the operation matrix and emits only enabled intentions', async () => {
     const wrapper = mount(EditorToolbar, {
       props: {
